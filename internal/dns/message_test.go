@@ -1,0 +1,459 @@
+package dns
+
+import (
+	"bytes"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// A standard recursive query for example.com A IN, as dig would send it
+// (without the EDNS OPT record dig adds by default).
+func TestEncodeQuery(t *testing.T) {
+	msg := Message{
+		ID:               0x1234,
+		OpCode:           OpQuery,
+		RecursionDesired: true,
+		Questions: []Question{
+			{Name: []string{"example", "com"}, Type: 1, Class: 1}, // A, IN
+		},
+	}
+
+	want := []byte{
+		// Header
+		0x12, 0x34, // ID
+		0x01, 0x00, // QR=0 OPCODE=0 AA=0 TC=0 RD=1 RA=0 Z=0 RCODE=0
+		0x00, 0x01, // QDCOUNT
+		0x00, 0x00, // ANCOUNT
+		0x00, 0x00, // NSCOUNT
+		0x00, 0x00, // ARCOUNT
+
+		// Question
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,          // root label
+		0x00, 0x01, // QTYPE  = A
+		0x00, 0x01, // QCLASS = IN
+	}
+
+	assertBytes(t, mustEncode(t, msg), want)
+}
+
+// The matching response, with a single A record answer.
+func TestEncodeResponseWithAnswer(t *testing.T) {
+	msg := Message{
+		ID:                 0x1234,
+		Response:           true,
+		OpCode:             OpQuery,
+		RecursionDesired:   true,
+		RecursionAvailable: true,
+		ResponseCode:       RSuccess,
+		Questions: []Question{
+			{Name: []string{"example", "com"}, Type: 1, Class: 1},
+		},
+		Answers: []ResourceRecord{
+			{
+				Name:  []string{"example", "com"},
+				Type:  1,
+				Class: 1,
+				TTL:   300,
+				Data:  []byte{93, 184, 216, 34},
+			},
+		},
+	}
+
+	want := []byte{
+		// Header
+		0x12, 0x34, // ID
+		0x81, 0x80, // QR=1 OPCODE=0 AA=0 TC=0 RD=1 RA=1 Z=0 RCODE=0
+		0x00, 0x01, // QDCOUNT
+		0x00, 0x01, // ANCOUNT
+		0x00, 0x00, // NSCOUNT
+		0x00, 0x00, // ARCOUNT
+
+		// Question
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x01, // QTYPE  = A
+		0x00, 0x01, // QCLASS = IN
+
+		// Answer (name written in full: no compression)
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x01, // TYPE  = A
+		0x00, 0x01, // CLASS = IN
+		0x00, 0x00, 0x01, 0x2c, // TTL = 300
+		0x00, 0x04, // RDLENGTH
+		93, 184, 216, 34, // RDATA = 93.184.216.34
+	}
+
+	assertBytes(t, mustEncode(t, msg), want)
+}
+
+// Each header field on its own, so a wrong shift points at the field
+// responsible. Only bytes 2-3 (the flags word) are checked.
+func TestEncodeHeaderFlags(t *testing.T) {
+	tests := []struct {
+		name string
+		msg  Message
+		want uint16
+	}{
+		{"empty query", Message{}, 0x0000},
+		{"QR", Message{Response: true}, 0x8000},
+		{"OPCODE inverse", Message{OpCode: OpInverseQuery}, 0x0800},
+		{"OPCODE status", Message{OpCode: OpStatus}, 0x1000},
+		{"OPCODE max", Message{OpCode: 15}, 0x7800},
+		{"AA", Message{Authoritative: true}, 0x0400},
+		{"TC", Message{Truncated: true}, 0x0200},
+		{"RD", Message{RecursionDesired: true}, 0x0100},
+		{"RA", Message{RecursionAvailable: true}, 0x0080},
+		{"RCODE refused", Message{ResponseCode: RRefused}, 0x0005},
+		{"RCODE max", Message{ResponseCode: 15}, 0x000f},
+		{"everything", Message{
+			Response:           true,
+			OpCode:             15,
+			Authoritative:      true,
+			Truncated:          true,
+			RecursionDesired:   true,
+			RecursionAvailable: true,
+			ResponseCode:       15,
+		}, 0xff8f}, // all bits except Z
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buf := mustEncode(t, tt.msg)
+			if len(buf) < 12 {
+				t.Fatalf("encoded length %d, want at least 12 (header)", len(buf))
+			}
+			got := uint16(buf[2])<<8 | uint16(buf[3])
+			if got != tt.want {
+				t.Errorf("flags = %016b (0x%04x)\n          want %016b (0x%04x)",
+					got, got, tt.want, tt.want)
+			}
+		})
+	}
+}
+
+func assertBytes(t *testing.T, got, want []byte) {
+	t.Helper()
+	if !bytes.Equal(got, want) {
+		t.Errorf("encoded message mismatch\ngot:\n%s\nwant:\n%s",
+			hex.Dump(got), hex.Dump(want))
+	}
+}
+
+// An authoritative response that uses every section, with a different
+// record in each, so a section that is skipped, written twice or written
+// out of order shows up as a mismatch.
+func TestEncodeAllSections(t *testing.T) {
+	msg := Message{
+		ID:               0xbeef,
+		Response:         true,
+		OpCode:           OpQuery,
+		Authoritative:    true,
+		RecursionDesired: true,
+		ResponseCode:     RSuccess,
+		Questions: []Question{
+			{Name: []string{"example", "com"}, Type: 1, Class: 1}, // A, IN
+		},
+		Answers: []ResourceRecord{
+			{
+				Name:  []string{"example", "com"},
+				Type:  1, // A
+				Class: 1,
+				TTL:   300,
+				Data:  []byte{93, 184, 216, 34},
+			},
+		},
+		Authorities: []ResourceRecord{
+			{
+				Name:  []string{"example", "com"},
+				Type:  2, // NS
+				Class: 1,
+				TTL:   3600,
+				// NS RDATA is a domain name: ns1.example.com, uncompressed.
+				Data: []byte{
+					3, 'n', 's', '1',
+					7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+					3, 'c', 'o', 'm',
+					0,
+				},
+			},
+		},
+		Additional: []ResourceRecord{
+			{
+				Name:  []string{"ns1", "example", "com"},
+				Type:  1, // A (glue for the name server)
+				Class: 1,
+				TTL:   3600,
+				Data:  []byte{192, 0, 2, 1},
+			},
+		},
+	}
+
+	want := []byte{
+		// Header
+		0xbe, 0xef, // ID
+		0x85, 0x00, // QR=1 OPCODE=0 AA=1 TC=0 RD=1 RA=0 Z=0 RCODE=0
+		0x00, 0x01, // QDCOUNT
+		0x00, 0x01, // ANCOUNT
+		0x00, 0x01, // NSCOUNT
+		0x00, 0x01, // ARCOUNT
+
+		// Question: example.com A IN
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x01, // QTYPE  = A
+		0x00, 0x01, // QCLASS = IN
+
+		// Answer: example.com 300 IN A 93.184.216.34
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x01, // TYPE  = A
+		0x00, 0x01, // CLASS = IN
+		0x00, 0x00, 0x01, 0x2c, // TTL = 300
+		0x00, 0x04, // RDLENGTH
+		93, 184, 216, 34,
+
+		// Authority: example.com 3600 IN NS ns1.example.com
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x02, // TYPE  = NS
+		0x00, 0x01, // CLASS = IN
+		0x00, 0x00, 0x0e, 0x10, // TTL = 3600
+		0x00, 0x11, // RDLENGTH = 17
+		3, 'n', 's', '1',
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+
+		// Additional: ns1.example.com 3600 IN A 192.0.2.1
+		3, 'n', 's', '1',
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		3, 'c', 'o', 'm',
+		0,
+		0x00, 0x01, // TYPE  = A
+		0x00, 0x01, // CLASS = IN
+		0x00, 0x00, 0x0e, 0x10, // TTL = 3600
+		0x00, 0x04, // RDLENGTH
+		192, 0, 2, 1,
+	}
+
+	assertBytes(t, mustEncode(t, msg), want)
+}
+
+// A different number of entries in each section, so two count fields
+// that are swapped in the header can't go unnoticed (with one record per
+// section they would all read 1).
+func TestEncodeSectionCounts(t *testing.T) {
+	msg := Message{
+		Questions:   make([]Question, 1),
+		Answers:     make([]ResourceRecord, 2),
+		Authorities: make([]ResourceRecord, 3),
+		Additional:  make([]ResourceRecord, 4),
+	}
+
+	buf := mustEncode(t, msg)
+	if len(buf) < 12 {
+		t.Fatalf("encoded length %d, want at least 12 (header)", len(buf))
+	}
+
+	counts := []struct {
+		field  string
+		offset int
+		want   uint16
+	}{
+		{"QDCOUNT", 4, 1},
+		{"ANCOUNT", 6, 2},
+		{"NSCOUNT", 8, 3},
+		{"ARCOUNT", 10, 4},
+	}
+	for _, c := range counts {
+		got := uint16(buf[c.offset])<<8 | uint16(buf[c.offset+1])
+		if got != c.want {
+			t.Errorf("%s = %d, want %d", c.field, got, c.want)
+		}
+	}
+
+	// Each zero-value question is a root name (1 byte) + TYPE + CLASS = 5
+	// bytes. Each zero-value RR is a root name + TYPE + CLASS + TTL +
+	// RDLENGTH = 11 bytes, with no RDATA.
+	wantLen := 12 + 1*5 + (2+3+4)*11
+	if len(buf) != wantLen {
+		t.Errorf("encoded length = %d, want %d", len(buf), wantLen)
+	}
+}
+
+func mustEncode(t *testing.T, msg Message) []byte {
+	t.Helper()
+	buf, err := msg.Encode()
+	if err != nil {
+		t.Fatalf("Encode() returned error: %v", err)
+	}
+	return buf
+}
+
+// label returns a label of n copies of 'a'.
+func label(n int) string {
+	return strings.Repeat("a", n)
+}
+
+// Name rules from RFC 1035 2.3.4: labels are 1-63 octets, and the whole
+// name is at most 255 octets on the wire, counting each label's length
+// byte and the zero byte that ends the name.
+func TestEncodeNameValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		qname   []string
+		wantErr error
+	}{
+		{"root name", nil, nil},
+		{"ordinary name", []string{"example", "com"}, nil},
+		{"one-octet label", []string{"a"}, nil},
+		{"63-octet label", []string{label(63), "com"}, nil},
+		{"64-octet label", []string{label(64), "com"}, ErrLabelLength},
+		{"empty first label", []string{"", "com"}, ErrLabelLength},
+		{"empty middle label", []string{"example", "", "com"}, ErrLabelLength},
+		{"empty last label", []string{"example", "com", ""}, ErrLabelLength},
+
+		// 63+63+63+61 = 250 label octets, + 4 length bytes + 1 root
+		// byte = 255 octets on the wire: the longest name allowed.
+		{"255 octets on the wire", []string{label(63), label(63), label(63), label(61)}, nil},
+		// One more octet: 256 on the wire, though the labels alone are
+		// only 251 characters.
+		{"256 octets on the wire", []string{label(63), label(63), label(63), label(62)}, ErrNameLength},
+		// Many short labels: 127 labels of 1 octet = 127*2 + 1 = 255.
+		{"255 octets of short labels", repeatLabel("a", 127), nil},
+		{"257 octets of short labels", repeatLabel("a", 128), ErrNameLength},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := Message{
+				Questions: []Question{{Name: tt.qname, Type: 1, Class: 1}},
+			}
+			buf, err := msg.Encode()
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("Encode() error = %v, want %v", err, tt.wantErr)
+				}
+				if buf != nil {
+					t.Errorf("Encode() returned %d bytes along with error %v, want nil", len(buf), err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Encode() returned error: %v", err)
+			}
+			// Header (12) + name + QTYPE (2) + QCLASS (2).
+			if got, want := len(buf)-12-4, wireLen(tt.qname); got != want {
+				t.Errorf("encoded name is %d octets, want %d", got, want)
+			}
+		})
+	}
+}
+
+// An invalid name in any section is rejected, not only in the question.
+func TestEncodeNameValidationEverySection(t *testing.T) {
+	bad := []string{"example", "", "com"}
+	rr := ResourceRecord{Name: bad, Type: 1, Class: 1, Data: []byte{192, 0, 2, 1}}
+
+	tests := []struct {
+		name string
+		msg  Message
+	}{
+		{"question", Message{Questions: []Question{{Name: bad, Type: 1, Class: 1}}}},
+		{"answer", Message{Answers: []ResourceRecord{rr}}},
+		{"authority", Message{Authorities: []ResourceRecord{rr}}},
+		{"additional", Message{Additional: []ResourceRecord{rr}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := tt.msg.Encode(); !errors.Is(err, ErrLabelLength) {
+				t.Errorf("Encode() error = %v with an empty label in the %s section, want %v", err, tt.name, ErrLabelLength)
+			}
+		})
+	}
+}
+
+func repeatLabel(l string, n int) []string {
+	name := make([]string, n)
+	for i := range name {
+		name[i] = l
+	}
+	return name
+}
+
+// wireLen is the length of an uncompressed name on the wire.
+func wireLen(name []string) int {
+	n := 1 // root label
+	for _, l := range name {
+		n += 1 + len(l)
+	}
+	return n
+}
+
+// RDLENGTH is 16 bits, so RDATA can be at most 65535 octets. Checked in
+// every record section.
+func TestEncodeDataLength(t *testing.T) {
+	sections := []struct {
+		name string
+		set  func(*Message, []ResourceRecord)
+	}{
+		{"answer", func(m *Message, rrs []ResourceRecord) { m.Answers = rrs }},
+		{"authority", func(m *Message, rrs []ResourceRecord) { m.Authorities = rrs }},
+		{"additional", func(m *Message, rrs []ResourceRecord) { m.Additional = rrs }},
+	}
+	sizes := []struct {
+		n       int
+		wantErr error
+	}{
+		{0, nil},
+		{65535, nil},
+		{65536, ErrDataLength},
+		// Well past 16 bits but under the 64 MiB mistake: 65536*2 + 4
+		// would wrap to an RDLENGTH of 4.
+		{65536*2 + 4, ErrDataLength},
+	}
+
+	for _, s := range sections {
+		for _, sz := range sizes {
+			t.Run(fmt.Sprintf("%s/%d", s.name, sz.n), func(t *testing.T) {
+				var msg Message
+				s.set(&msg, []ResourceRecord{
+					{Name: []string{"example", "com"}, Type: 16, Class: 1, Data: make([]byte, sz.n)}, // TXT
+				})
+
+				buf, err := msg.Encode()
+				if sz.wantErr != nil {
+					if !errors.Is(err, sz.wantErr) {
+						t.Fatalf("Encode() error = %v, want %v", err, sz.wantErr)
+					}
+					if buf != nil {
+						t.Errorf("Encode() returned %d bytes along with error %v, want nil", len(buf), err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("Encode() returned error: %v", err)
+				}
+
+				// RDLENGTH sits just before the RDATA at the end.
+				off := len(buf) - sz.n - 2
+				got := int(buf[off])<<8 | int(buf[off+1])
+				if got != sz.n {
+					t.Errorf("RDLENGTH = %d, want %d", got, sz.n)
+				}
+			})
+		}
+	}
+}

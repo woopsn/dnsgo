@@ -1,0 +1,6 @@
+/dnsgo
+/dist/
+
+# editor backup and lock files
+.#*
+*~
