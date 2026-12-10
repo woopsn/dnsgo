@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -57,10 +58,10 @@ type ResourceRecord struct {
 	Data  []byte
 }
 
-var ErrLabelLength = errors.New("dns: invalid label")
-var ErrNameLength = errors.New("dns: name too long")
-var ErrDataLength = errors.New("dns: data too long")
-var ErrMessageLength = errors.New("dns: message too long")
+var ErrMessage = errors.New("dns: invalid message")
+var ErrLabel = errors.New("dns: invalid label")
+var ErrName = errors.New("dns: invalid name")
+var ErrData = errors.New("dns: invalid data")
 
 func (message *Message) Encode() ([]byte, error) {
 	if err := message.Validate(); err != nil {
@@ -123,6 +124,10 @@ func (message *Message) Encode() ([]byte, error) {
 func Decode(buf []byte) (Message, error) {
 	message := Message{}
 
+	if 12 > len(buf) {
+		return message, fmt.Errorf("%w: too short", ErrMessage)
+	}
+
 	message.ID = binary.BigEndian.Uint16(buf[0:2])
 	// flags := binary.BigEndian.Uint16(buf[2:4])
 
@@ -136,9 +141,17 @@ func Decode(buf []byte) (Message, error) {
 	for i := 0; i < int(qdcount); i++ {
 		q := Question{}
 
-		name, bc, _ := decodeName(buf, idx)
+		name, bc, err := decodeName(buf, idx)
+		if err != nil {
+			return message, err
+		}
+
 		q.Name = name
 		idx += bc
+
+		if idx+4 > len(buf) {
+			return message, fmt.Errorf("%w: too short", ErrMessage)
+		}
 
 		q.Type = binary.BigEndian.Uint16(buf[idx : idx+2])
 		q.Class = binary.BigEndian.Uint16(buf[idx+2 : idx+4])
@@ -148,21 +161,33 @@ func Decode(buf []byte) (Message, error) {
 	}
 
 	for i := 0; i < int(ancount); i++ {
-		rr, bc, _ := decodeRR(buf, idx)
+		rr, bc, err := decodeRR(buf, idx)
+		if err != nil {
+			return message, err
+		}
+
 		idx += bc
 
 		message.Answers = append(message.Answers, rr)
 	}
 
 	for i := 0; i < int(nscount); i++ {
-		rr, bc, _ := decodeRR(buf, idx)
+		rr, bc, err := decodeRR(buf, idx)
+		if err != nil {
+			return message, err
+		}
+
 		idx += bc
 
 		message.Authorities = append(message.Authorities, rr)
 	}
 
 	for i := 0; i < int(arcount); i++ {
-		rr, bc, _ := decodeRR(buf, idx)
+		rr, bc, err := decodeRR(buf, idx)
+		if err != nil {
+			return message, err
+		}
+
 		idx += bc
 
 		message.Additional = append(message.Additional, rr)
@@ -172,11 +197,74 @@ func Decode(buf []byte) (Message, error) {
 }
 
 func decodeName(buf []byte, off int) ([]string, int, error) {
-	return nil, 0, nil
+	if off >= len(buf) {
+		return nil, 0, fmt.Errorf("%w: too short", ErrMessage)
+	}
+
+	var name []string
+
+	pos := off
+
+	for pos < len(buf) {
+		length := int(buf[pos])
+		pos += 1
+
+		if length&0xC0 == 0xC0 {
+			// TODO: handle pointer
+			pos += 1
+			return checkNameLength(name, pos-off)
+		} else if length&0xC0 != 0 {
+			// TODO: reject
+		} else if length == 0 {
+			return checkNameLength(name, pos-off)
+		} else if pos+length <= len(buf) {
+			name = append(name, string(buf[pos:pos+length]))
+			pos += length
+		} else {
+			return nil, 0, fmt.Errorf("%w: length exceeds message", ErrName)
+		}
+	}
+
+	return nil, 0, fmt.Errorf("%w", ErrName)
+}
+
+func checkNameLength(name []string, off int) ([]string, int, error) {
+	length := 1
+	for _, l := range name {
+		length += 1 + len(l)
+	}
+
+	if length > 255 {
+		return nil, 0, fmt.Errorf("%w: too long", ErrName)
+	}
+
+	return name, off, nil
 }
 
 func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
-	return ResourceRecord{}, 0, nil
+	rr := ResourceRecord{}
+	name, bc, _ := decodeName(buf, off)
+	rr.Name = name
+
+	if off+bc+10 > len(buf) {
+		return rr, 0, fmt.Errorf("%w: too short", ErrMessage)
+	}
+
+	rr.Type = binary.BigEndian.Uint16(buf[off+bc : off+bc+2])
+	rr.Class = binary.BigEndian.Uint16(buf[off+bc+2 : off+bc+4])
+	rr.TTL = binary.BigEndian.Uint32(buf[off+bc+4 : off+bc+8])
+
+	length := binary.BigEndian.Uint16(buf[off+bc+8 : off+bc+10])
+	bc += 10
+
+	if off+bc+int(length) > len(buf) {
+		return rr, 0, fmt.Errorf("%w: too short", ErrMessage)
+	}
+
+	rr.Data = bytes.Clone(buf[off+bc : off+bc+int(length)])
+	bc += int(length)
+
+	return rr, bc, nil
 }
 
 func (message *Message) Validate() error {
@@ -187,19 +275,19 @@ func (message *Message) Validate() error {
 	}
 
 	if len(message.Questions) >= 64*1024 {
-		return fmt.Errorf("%w: (questions section)", ErrMessageLength)
+		return fmt.Errorf("%w: too many questions", ErrMessage)
 	}
 
 	if len(message.Answers) >= 64*1024 {
-		return fmt.Errorf("%w: (answers section)", ErrMessageLength)
+		return fmt.Errorf("%w: too many answers", ErrMessage)
 	}
 
 	if len(message.Authorities) >= 64*1024 {
-		return fmt.Errorf("%w: (authorities section)", ErrMessageLength)
+		return fmt.Errorf("%w: too many authorities", ErrMessage)
 	}
 
 	if len(message.Additional) >= 64*1024 {
-		return fmt.Errorf("%w: (additional section)", ErrMessageLength)
+		return fmt.Errorf("%w: too many additional records", ErrMessage)
 	}
 
 	for _, rr := range message.Answers {
@@ -208,7 +296,7 @@ func (message *Message) Validate() error {
 		}
 
 		if len(rr.Data) >= 64*1024 {
-			return fmt.Errorf("%w (answer section)", ErrDataLength)
+			return fmt.Errorf("%w: answer data too long", ErrMessage)
 		}
 	}
 
@@ -218,7 +306,7 @@ func (message *Message) Validate() error {
 		}
 
 		if len(rr.Data) >= 64*1024 {
-			return fmt.Errorf("%w (authority section)", ErrDataLength)
+			return fmt.Errorf("%w: authority data too long", ErrMessage)
 		}
 	}
 
@@ -228,7 +316,7 @@ func (message *Message) Validate() error {
 		}
 
 		if len(rr.Data) >= 64*1024 {
-			return fmt.Errorf("%w (additional section)", ErrDataLength)
+			return fmt.Errorf("%w: additional data too long", ErrMessage)
 		}
 	}
 
@@ -238,13 +326,13 @@ func (message *Message) Validate() error {
 func validateName(name []string) error {
 	for _, l := range name {
 		if len(l) == 0 || len(l) > 63 {
-			return fmt.Errorf("%w: %q", ErrLabelLength, l)
+			return fmt.Errorf("%w: length %q", ErrLabel, l)
 		}
 	}
 
 	// labels + 1 byte length octet + root byte
 	if 2+len(strings.Join(name, ".")) > 255 {
-		return fmt.Errorf("%w: %q", ErrNameLength, name)
+		return fmt.Errorf("%w: length %q", ErrName, name)
 	}
 
 	return nil

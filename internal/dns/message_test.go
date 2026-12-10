@@ -319,20 +319,20 @@ func TestEncodeNameValidation(t *testing.T) {
 		{"ordinary name", []string{"example", "com"}, nil},
 		{"one-octet label", []string{"a"}, nil},
 		{"63-octet label", []string{label(63), "com"}, nil},
-		{"64-octet label", []string{label(64), "com"}, ErrLabelLength},
-		{"empty first label", []string{"", "com"}, ErrLabelLength},
-		{"empty middle label", []string{"example", "", "com"}, ErrLabelLength},
-		{"empty last label", []string{"example", "com", ""}, ErrLabelLength},
+		{"64-octet label", []string{label(64), "com"}, ErrLabel},
+		{"empty first label", []string{"", "com"}, ErrLabel},
+		{"empty middle label", []string{"example", "", "com"}, ErrLabel},
+		{"empty last label", []string{"example", "com", ""}, ErrLabel},
 
 		// 63+63+63+61 = 250 label octets, + 4 length bytes + 1 root
 		// byte = 255 octets on the wire: the longest name allowed.
 		{"255 octets on the wire", []string{label(63), label(63), label(63), label(61)}, nil},
 		// One more octet: 256 on the wire, though the labels alone are
 		// only 251 characters.
-		{"256 octets on the wire", []string{label(63), label(63), label(63), label(62)}, ErrNameLength},
+		{"256 octets on the wire", []string{label(63), label(63), label(63), label(62)}, ErrName},
 		// Many short labels: 127 labels of 1 octet = 127*2 + 1 = 255.
 		{"255 octets of short labels", repeatLabel("a", 127), nil},
-		{"257 octets of short labels", repeatLabel("a", 128), ErrNameLength},
+		{"257 octets of short labels", repeatLabel("a", 128), ErrName},
 	}
 
 	for _, tt := range tests {
@@ -378,8 +378,8 @@ func TestEncodeNameValidationEverySection(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := tt.msg.Encode(); !errors.Is(err, ErrLabelLength) {
-				t.Errorf("Encode() error = %v with an empty label in the %s section, want %v", err, tt.name, ErrLabelLength)
+			if _, err := tt.msg.Encode(); !errors.Is(err, ErrLabel) {
+				t.Errorf("Encode() error = %v with an empty label in the %s section, want %v", err, tt.name, ErrLabel)
 			}
 		})
 	}
@@ -419,10 +419,10 @@ func TestEncodeDataLength(t *testing.T) {
 	}{
 		{0, nil},
 		{65535, nil},
-		{65536, ErrDataLength},
+		{65536, ErrMessage},
 		// Well past 16 bits but under the 64 MiB mistake: 65536*2 + 4
 		// would wrap to an RDLENGTH of 4.
-		{65536*2 + 4, ErrDataLength},
+		{65536*2 + 4, ErrMessage},
 	}
 
 	for _, s := range sections {
