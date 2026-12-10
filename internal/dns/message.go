@@ -129,7 +129,16 @@ func Decode(buf []byte) (Message, error) {
 	}
 
 	message.ID = binary.BigEndian.Uint16(buf[0:2])
-	// flags := binary.BigEndian.Uint16(buf[2:4])
+	flags := binary.BigEndian.Uint16(buf[2:4])
+
+	message.Response = flags&(1<<15) != 0
+	message.Authoritative = flags&(1<<10) != 0
+	message.Truncated = flags&(1<<9) != 0
+	message.RecursionDesired = flags&(1<<8) != 0
+	message.RecursionAvailable = flags&(1<<7) != 0
+
+	message.OpCode = OpCode((flags >> 11) & 0x0F)
+	message.ResponseCode = RCode(flags & 0x0F)
 
 	qdcount := binary.BigEndian.Uint16(buf[4:6])
 	ancount := binary.BigEndian.Uint16(buf[6:8])
