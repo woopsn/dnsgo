@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -218,12 +219,23 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 		length := int(buf[pos])
 		pos += 1
 
-		if length&0xC0 == 0xC0 {
-			// TODO: handle pointer
+		if length&0xC0 == 0xC0 && pos < len(buf) {
+			offset := int(binary.BigEndian.Uint16(buf[pos-1:pos+1]) ^ 0xC000)
 			pos += 1
+
+			if offset >= off {
+				return nil, 0, fmt.Errorf("%w: invalid pointer", ErrLabel)
+			}
+
+			ref, _, err := decodeName(buf, offset)
+			if err != nil {
+				return nil, 0, err
+			}
+
+			name = slices.Concat(name, ref)
 			return checkNameLength(name, pos-off)
 		} else if length&0xC0 != 0 {
-			// TODO: reject
+			return nil, 0, fmt.Errorf("%w: invalid length octet", ErrLabel)
 		} else if length == 0 {
 			return checkNameLength(name, pos-off)
 		} else if pos+length <= len(buf) {
