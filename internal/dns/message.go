@@ -120,6 +120,65 @@ func (message *Message) Encode() ([]byte, error) {
 	return buf, nil
 }
 
+func Decode(buf []byte) (Message, error) {
+	message := Message{}
+
+	message.ID = binary.BigEndian.Uint16(buf[0:2])
+	// flags := binary.BigEndian.Uint16(buf[2:4])
+
+	qdcount := binary.BigEndian.Uint16(buf[4:6])
+	ancount := binary.BigEndian.Uint16(buf[6:8])
+	nscount := binary.BigEndian.Uint16(buf[8:10])
+	arcount := binary.BigEndian.Uint16(buf[10:12])
+
+	idx := 12
+
+	for i := 0; i < int(qdcount); i++ {
+		q := Question{}
+
+		name, bc, _ := decodeName(buf, idx)
+		q.Name = name
+		idx += bc
+
+		q.Type = binary.BigEndian.Uint16(buf[idx : idx+2])
+		q.Class = binary.BigEndian.Uint16(buf[idx+2 : idx+4])
+		idx += 4
+
+		message.Questions = append(message.Questions, q)
+	}
+
+	for i := 0; i < int(ancount); i++ {
+		rr, bc, _ := decodeRR(buf, idx)
+		idx += bc
+
+		message.Answers = append(message.Answers, rr)
+	}
+
+	for i := 0; i < int(nscount); i++ {
+		rr, bc, _ := decodeRR(buf, idx)
+		idx += bc
+
+		message.Authorities = append(message.Authorities, rr)
+	}
+
+	for i := 0; i < int(arcount); i++ {
+		rr, bc, _ := decodeRR(buf, idx)
+		idx += bc
+
+		message.Additional = append(message.Additional, rr)
+	}
+
+	return message, nil
+}
+
+func decodeName(buf []byte, off int) ([]string, int, error) {
+	return nil, 0, nil
+}
+
+func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
+	return ResourceRecord{}, 0, nil
+}
+
 func (message *Message) Validate() error {
 	for _, q := range message.Questions {
 		if err := validateName(q.Name); err != nil {
