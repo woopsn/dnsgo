@@ -43,6 +43,8 @@ type Message struct {
 	Answers     []ResourceRecord
 	Authorities []ResourceRecord
 	Additional  []ResourceRecord
+
+	Raw []byte
 }
 
 type Question struct {
@@ -57,6 +59,8 @@ type ResourceRecord struct {
 	Class uint16
 	TTL   uint32
 	Data  []byte
+
+	DataOffset int
 }
 
 var ErrMessage = errors.New("dns: invalid message")
@@ -123,7 +127,7 @@ func (message *Message) Encode() ([]byte, error) {
 }
 
 func Decode(buf []byte) (Message, error) {
-	message := Message{}
+	message := Message{Raw: bytes.Clone(buf)}
 
 	if 12 > len(buf) {
 		return message, fmt.Errorf("%w: too short", ErrMessage)
@@ -151,7 +155,7 @@ func Decode(buf []byte) (Message, error) {
 	for i := 0; i < int(qdcount); i++ {
 		q := Question{}
 
-		name, bc, err := decodeName(buf, idx)
+		name, bc, err := DecodeName(buf, idx)
 		if err != nil {
 			return message, err
 		}
@@ -206,7 +210,7 @@ func Decode(buf []byte) (Message, error) {
 	return message, nil
 }
 
-func decodeName(buf []byte, off int) ([]string, int, error) {
+func DecodeName(buf []byte, off int) ([]string, int, error) {
 	if off >= len(buf) {
 		return nil, 0, fmt.Errorf("%w: too short", ErrMessage)
 	}
@@ -227,7 +231,7 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 				return nil, 0, fmt.Errorf("%w: invalid pointer", ErrLabel)
 			}
 
-			ref, _, err := decodeName(buf, offset)
+			ref, _, err := DecodeName(buf, offset)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -264,7 +268,7 @@ func checkNameLength(name []string, off int) ([]string, int, error) {
 
 func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 	rr := ResourceRecord{}
-	name, bc, _ := decodeName(buf, off)
+	name, bc, _ := DecodeName(buf, off)
 	rr.Name = name
 
 	if off+bc+10 > len(buf) {
@@ -282,7 +286,8 @@ func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 		return rr, 0, fmt.Errorf("%w: too short", ErrMessage)
 	}
 
-	rr.Data = bytes.Clone(buf[off+bc : off+bc+int(length)])
+	rr.Data = buf[off+bc : off+bc+int(length)]
+	rr.DataOffset = off + bc
 	bc += int(length)
 
 	return rr, bc, nil

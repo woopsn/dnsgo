@@ -10,7 +10,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"os"
 	"strings"
 
@@ -19,7 +18,7 @@ import (
 
 func main() {
 	server := flag.String("server", "1.1.1.1:53", "name server address (host:port)")
-	qtypeName := flag.String("type", "A", "query type (A, NS, CNAME, MX, TXT, ...)")
+	qtype := flag.String("type", "A", "query type (A, NS, CNAME, MX, TXT, ...)")
 
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: dnsgo [flags] name\n")
@@ -35,31 +34,17 @@ func main() {
 
 	name := flag.Arg(0)
 
-	var qtype uint16
+	qtypes := dns.QTypeSupport()
+	qtypeV, supported := qtypes[*qtype]
 
-	switch *qtypeName {
-	case "A":
-		qtype = 1
-	// case "NS":
-	// 	qtype = 2
-	// case "CNAME":
-	// 	qtype = 5
-	// case "SOA":
-	// 	qtype = 6
-	// case "PTR":
-	// 	qtype = 12
-	// case "MX":
-	// 	qtype = 15
-	// case "TXT":
-	// 	qtype = 16
-	default:
-		log.Fatalf("QTYPE '%s' is unrecognized or not yet implemented", *qtypeName)
+	if !supported {
+		log.Fatalf("QTYPE %s is unrecognized or not implemented yet", *qtype)
 	}
 
 	q := dns.Question{
 		Name:  strings.Split(strings.TrimSuffix(name, "."), "."),
-		Type:  qtype,
-		Class: 1,
+		Type:  qtypeV,
+		Class: 1, // restrict queries to IN
 	}
 
 	response, err := dns.Query(context.Background(), *server, q)
@@ -67,10 +52,9 @@ func main() {
 		log.Fatalf("fatal error: %v", err)
 	}
 
-	for _, a := range response.Answers {
-		if a.Class == 1 && a.Type == 1 {
-			fmt.Printf("%s\n", net.IP(a.Data).String())
-		}
+	err = dns.Present(os.Stdout, response)
+	if err != nil {
+		log.Fatalf("fatal error: %v", err)
 	}
 
 	os.Exit(0)
