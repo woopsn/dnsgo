@@ -492,6 +492,9 @@ func assertMessage(t *testing.T, got, want Message) {
 }
 
 func normalize(m Message) Message {
+	// TEMPORARY: Raw is a stopgap until names inside RDATA are expanded
+	// during Decode. Remove this line along with the field.
+	m.Raw = nil
 	if len(m.Questions) == 0 {
 		m.Questions = nil
 	} else {
@@ -522,6 +525,8 @@ func normalizeRRs(rrs []ResourceRecord) []ResourceRecord {
 		if len(rr.Data) == 0 {
 			rr.Data = nil
 		}
+		// TEMPORARY: see m.Raw in normalize.
+		rr.DataOffset = 0
 		out[i] = rr
 	}
 	return out
