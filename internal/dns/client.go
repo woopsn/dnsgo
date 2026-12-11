@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"net"
+	"slices"
 	"time"
 )
 
@@ -47,19 +48,39 @@ func Query(ctx context.Context, server string, q Question) (Message, error) {
 		return Message{}, err
 	}
 
-	buf = make([]byte, 512)
-	_, err = conn.Read(buf)
-	if err != nil {
-		if ctx.Err() != nil {
-			return Message{}, ctx.Err()
+	response, err := waitOnResponse(ctx, conn, query, q)
+	return response, err
+}
+
+func waitOnResponse(ctx context.Context, conn net.Conn, query Message, q Question) (Message, error) {
+	buf := make([]byte, 512)
+
+	for {
+		n, err := conn.Read(buf)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Message{}, ctx.Err()
+			}
+			return Message{}, err
 		}
-		return Message{}, err
-	}
 
-	response, err := Decode(buf)
-	if err != nil {
-		return Message{}, err
-	}
+		response, err := Decode(buf[:n])
+		if err != nil {
+			continue // continue waiting for valid packet
+		}
 
-	return response, nil
+		if response.Response && response.ID == query.ID {
+			for _, rq := range response.Questions {
+				if !slices.Equal(rq.Name, q.Name) {
+					continue
+				}
+
+				if rq.Type != q.Type || rq.Class != q.Class {
+					continue
+				}
+
+				return response, nil
+			}
+		}
+	}
 }
