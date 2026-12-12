@@ -1,34 +1,23 @@
 package dns
 
 import (
-	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"strings"
 )
 
-const (
-	QType_A     uint16 = 1
-	QType_NS    uint16 = 2
-	QType_CNAME uint16 = 5
-	QType_SOA   uint16 = 6
-	QType_PTR   uint16 = 12
-	QType_MX    uint16 = 15
-	QType_TXT   uint16 = 16
-)
-
 // Return a map of supported QTYPE names/values
-func QTypeSupport() map[string]uint16 {
+func TypeSupport() map[string]uint16 {
 	qtypes := make(map[string]uint16)
 
-	qtypes["A"] = QType_A
-	// qtypes["NS"] = QType_NS
-	qtypes["CNAME"] = QType_CNAME
-	qtypes["SOA"] = QType_SOA
-	// qtypes["PTR"] = QType_PTR
-	// qtypes["MX"] = QType_MX
-	// qtypes["TXT"] = QType_TXT
+	qtypes["A"] = Type_A
+	// qtypes["NS"] = Type_NS
+	qtypes["CNAME"] = Type_CNAME
+	qtypes["SOA"] = Type_SOA
+	// qtypes["PTR"] = Type_PTR
+	// qtypes["MX"] = Type_MX
+	// qtypes["TXT"] = Type_TXT
 
 	return qtypes
 }
@@ -117,43 +106,23 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 		return nil
 	}
 
-	switch rr.Type {
-	case QType_A:
+	switch rdata := rr.Data.(type) {
+	case *A:
 		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s\n",
-			strings.Join(rr.Name, "."), rr.TTL, "IN", "A", net.IP(rr.Data).String())
+			strings.Join(rr.Name, "."), rr.TTL, "IN", "A", net.IP(rdata.Addr[:]).String())
 
-	case QType_CNAME: // 1035 3.3.1
-		cname, _, err := DecodeName(response.Raw, rr.DataOffset)
-		if err != nil {
-			return err
-		}
-
+	case *CNAME:
 		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s.\n",
-			strings.Join(rr.Name, "."), rr.TTL, "IN", "CNAME", strings.Join(cname, "."))
-
-	// case QType_NS: // 1035 3.3.11
-	// case QType_PTR: // 1035 3.3.12
-
-	case QType_SOA: // 1035 3.3.13
-		// TODO add bounds checks
-		mname, mnc, err := DecodeName(response.Raw, rr.DataOffset)
-		if err != nil {
-			return err
-		}
-
-		rname, rnc, err := DecodeName(response.Raw, rr.DataOffset+mnc)
-
-		off := mnc + rnc
-		serial := binary.BigEndian.Uint32(rr.Data[off : off+4])
-		refresh := binary.BigEndian.Uint32(rr.Data[off+4 : off+8])
-		retry := binary.BigEndian.Uint32(rr.Data[off+8 : off+12])
-		expire := binary.BigEndian.Uint32(rr.Data[off+12 : off+16])
-		minimum := binary.BigEndian.Uint32(rr.Data[off+16 : off+20])
-
+			strings.Join(rr.Name, "."), rr.TTL, "IN", "CNAME", strings.Join(rdata.Target, "."))
+	//
+	// case Type_NS: // 1035 3.3.11
+	// case Type_PTR: // 1035 3.3.12
+	//
+	case *SOA: // 1035 3.3.13
 		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s. %s. %d %d %d %d %d\n",
 			strings.Join(rr.Name, "."), rr.TTL, "IN", "SOA",
-			strings.Join(mname, "."), strings.Join(rname, "."),
-			serial, refresh, retry, expire, minimum)
+			strings.Join(rdata.MName, "."), strings.Join(rdata.RName, "."),
+			rdata.Serial, rdata.Refresh, rdata.Retry, rdata.Expire, rdata.Minimum)
 
 	default:
 		fmt.Fprintf(w, "; unsupported TYPE %d\n", rr.Type)
