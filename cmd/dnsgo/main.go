@@ -34,7 +34,7 @@ func main() {
 
 	name := flag.Arg(0)
 
-	qtypes := dns.QTypeSupport()
+	qtypes := dns.TypeSupport()
 	qtypeV, supported := qtypes[*qtype]
 
 	if !supported {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // See RFC 1035 Section 4.1
@@ -69,7 +68,7 @@ const (
 	Type_TXT   uint16 = 16
 )
 
-type RData interface{ encode() []byte }
+type RData interface{ encode() ([]byte, error) }
 type A struct{ Addr [4]byte }
 type CNAME struct{ Target []string }
 type NS struct{ Target []string }
@@ -81,15 +80,14 @@ type SOA struct {
 type Unknown struct{ Bytes []byte }
 
 var ErrMessage = errors.New("dns: invalid message")
+var ErrQuestion = errors.New("dns: invalid question")
+var ErrResource = errors.New("dns: invalid resource")
 var ErrLabel = errors.New("dns: invalid label")
 var ErrName = errors.New("dns: invalid name")
 var ErrData = errors.New("dns: invalid data")
 
 func (message *Message) Encode() ([]byte, error) {
-	if err := message.Validate(); err != nil {
-		return nil, err
-	}
-
+	var err error
 	buf := make([]byte, 0, 512)
 
 	// 1035 Section 4.1.1
@@ -124,21 +122,56 @@ func (message *Message) Encode() ([]byte, error) {
 	flags = flags | uint16(message.ResponseCode&0x0F)
 	buf = binary.BigEndian.AppendUint16(buf, flags)
 
+	if len(message.Questions) >= 64*1024 {
+		return nil, fmt.Errorf("%w: too many questions", ErrMessage)
+	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Questions)))
+
+	if len(message.Answers) >= 64*1024 {
+		return nil, fmt.Errorf("%w: too many answers", ErrMessage)
+	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Answers)))
+
+	if len(message.Authorities) >= 64*1024 {
+		return nil, fmt.Errorf("%w: too many authorities", ErrMessage)
+	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Authorities)))
+
+	if len(message.Additional) >= 64*1024 {
+		return nil, fmt.Errorf("%w: too many additional records", ErrMessage)
+	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Additional)))
 
 	// 1035 Section 4.1.2
 	for _, q := range message.Questions {
-		buf = appendName(buf, q.Name)
+		buf, err = appendName(buf, q.Name)
+		if err != nil {
+			return nil, err
+		}
+
 		buf = binary.BigEndian.AppendUint16(buf, uint16(q.Type))
 		buf = binary.BigEndian.AppendUint16(buf, uint16(q.Class))
 	}
 
-	buf = appendRRs(buf, message.Answers)
-	buf = appendRRs(buf, message.Authorities)
-	buf = appendRRs(buf, message.Additional)
+	buf, err = appendRRs(buf, message.Answers)
+	if err != nil {
+		return nil, err
+	}
+
+	buf, err = appendRRs(buf, message.Authorities)
+	if err != nil {
+		return nil, err
+	}
+
+	buf, err = appendRRs(buf, message.Additional)
+	if err != nil {
+		return nil, err
+	}
+
+	_, err = Decode(buf)
+	if err != nil {
+		return nil, err
+	}
 
 	return buf, nil
 }
@@ -146,8 +179,8 @@ func (message *Message) Encode() ([]byte, error) {
 func Decode(buf []byte) (Message, error) {
 	message := Message{}
 
-	if 12 > len(buf) {
-		return message, fmt.Errorf("%w: too short", ErrMessage)
+	if len(buf) < 12 {
+		return message, fmt.Errorf("%w (ends without header)", ErrMessage)
 	}
 
 	message.ID = binary.BigEndian.Uint16(buf[0:2])
@@ -181,7 +214,7 @@ func Decode(buf []byte) (Message, error) {
 		idx += bc
 
 		if idx+4 > len(buf) {
-			return message, fmt.Errorf("%w: too short", ErrMessage)
+			return message, fmt.Errorf("%w (ends without header)", ErrQuestion)
 		}
 
 		q.Type = binary.BigEndian.Uint16(buf[idx : idx+2])
@@ -229,7 +262,7 @@ func Decode(buf []byte) (Message, error) {
 
 func decodeName(buf []byte, off int) ([]string, int, error) {
 	if off >= len(buf) {
-		return nil, 0, fmt.Errorf("%w: too short", ErrMessage)
+		return nil, 0, fmt.Errorf("%w (ends before data)", ErrName)
 	}
 
 	var name []string
@@ -273,6 +306,14 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 func checkNameLength(name []string, off int) ([]string, int, error) {
 	length := 1
 	for _, l := range name {
+		if len(l) == 0 {
+			return nil, 0, fmt.Errorf("%w: invalid root", ErrLabel)
+		}
+
+		if len(l) > 63 {
+			return nil, 0, fmt.Errorf("%w: too long", ErrLabel)
+		}
+
 		length += 1 + len(l)
 	}
 
@@ -288,8 +329,8 @@ func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 	name, bc, _ := decodeName(buf, off)
 	rr.Name = name
 
-	if off+bc+10 > len(buf) {
-		return rr, 0, fmt.Errorf("%w: too short", ErrMessage)
+	if len(buf) < off+bc+10 {
+		return rr, 0, fmt.Errorf("%w (ends at %d without header at %d)", ErrResource, len(buf), off+bc+10)
 	}
 
 	rr.Type = binary.BigEndian.Uint16(buf[off+bc : off+bc+2])
@@ -299,8 +340,8 @@ func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 	length := int(binary.BigEndian.Uint16(buf[off+bc+8 : off+bc+10]))
 	bc += 10
 
-	if off+bc+length > len(buf) {
-		return rr, 0, fmt.Errorf("%w: too short", ErrMessage)
+	if len(buf) < off+bc+length {
+		return rr, 0, fmt.Errorf("%w (ends without data)", ErrResource)
 	}
 
 	err := decodeRData(&rr, buf[:off+bc+length], off+bc, length)
@@ -410,119 +451,11 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 	}
 }
 
-func (message *Message) Validate() error {
-	if len(message.Questions) >= 64*1024 {
-		return fmt.Errorf("%w: too many questions", ErrMessage)
+func appendName(buf []byte, name []string) ([]byte, error) {
+	if _, _, err := checkNameLength(name, 0); err != nil {
+		return nil, err
 	}
 
-	if len(message.Answers) >= 64*1024 {
-		return fmt.Errorf("%w: too many answers", ErrMessage)
-	}
-
-	if len(message.Authorities) >= 64*1024 {
-		return fmt.Errorf("%w: too many authorities", ErrMessage)
-	}
-
-	if len(message.Additional) >= 64*1024 {
-		return fmt.Errorf("%w: too many additional records", ErrMessage)
-	}
-
-	for _, q := range message.Questions {
-		if err := validateName(q.Name); err != nil {
-			return err
-		}
-	}
-
-	for _, rr := range message.Answers {
-		if err := validateName(rr.Name); err != nil {
-			return err
-		}
-
-		if err := validateRR(rr); err != nil {
-			return err
-		}
-	}
-
-	for _, rr := range message.Authorities {
-		if err := validateName(rr.Name); err != nil {
-			return err
-		}
-
-		if err := validateRR(rr); err != nil {
-			return err
-		}
-	}
-
-	for _, rr := range message.Additional {
-		if err := validateName(rr.Name); err != nil {
-			return err
-		}
-
-		if err := validateRR(rr); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func validateName(name []string) error {
-	for _, l := range name {
-		if len(l) == 0 || len(l) > 63 {
-			return fmt.Errorf("%w: length %q", ErrLabel, l)
-		}
-	}
-
-	// labels + 1 byte length octet + root byte
-	if 2+len(strings.Join(name, ".")) > 255 {
-		return fmt.Errorf("%w: length %q", ErrName, name)
-	}
-
-	return nil
-}
-
-func validateRR(rr ResourceRecord) error {
-	if rr.Data == nil {
-		return nil
-	}
-
-	rdataBuf := rr.Data.encode()
-	if len(rdataBuf) > 64*1024 {
-		return fmt.Errorf("%w: too long", ErrData)
-	}
-
-	switch rdata := rr.Data.(type) {
-	case *A:
-		// A [4]byte is always valid
-		return nil
-
-	case *CNAME:
-		return validateName(rdata.Target)
-
-	case *NS:
-		return validateName(rdata.Target)
-
-	case *PTR:
-		return validateName(rdata.Target)
-
-	case *SOA:
-		if err := validateName(rdata.MName); err != nil {
-			return err
-		}
-
-		if err := validateName(rdata.RName); err != nil {
-			return err
-		}
-
-	case *Unknown:
-		// Unknown data is always valid
-		return nil
-	}
-
-	return nil
-}
-
-func appendName(buf []byte, name []string) []byte {
 	for _, l := range name {
 		buf = append(buf, uint8(len(l)))
 		buf = append(buf, l...)
@@ -530,82 +463,91 @@ func appendName(buf []byte, name []string) []byte {
 
 	buf = append(buf, 0) // zero-length root label
 
-	return buf
+	return buf, nil
 }
 
 // 1035 Section 4.1.3
-func appendRRs(buf []byte, rrs []ResourceRecord) []byte {
+func appendRRs(buf []byte, rrs []ResourceRecord) ([]byte, error) {
+	var err error
+
 	for _, rr := range rrs {
-		buf = appendName(buf, rr.Name)
+		buf, err = appendName(buf, rr.Name)
+		if err != nil {
+			return nil, err
+		}
+
 		buf = binary.BigEndian.AppendUint16(buf, uint16(rr.Type))
 		buf = binary.BigEndian.AppendUint16(buf, uint16(rr.Class))
 		buf = binary.BigEndian.AppendUint32(buf, uint32(rr.TTL))
 		if rr.Data == nil {
 			buf = binary.BigEndian.AppendUint16(buf, 0)
 		} else {
-			rdata := rr.Data.encode()
+			rdata, err := rr.Data.encode()
+			if err != nil {
+				return nil, err
+			}
+
+			if len(rdata) >= 64*1024 {
+				return nil, fmt.Errorf("%w (>= 64K)", ErrData)
+			}
+
 			buf = binary.BigEndian.AppendUint16(buf, uint16(len(rdata)))
 			buf = append(buf, rdata...)
 		}
 	}
 
-	return buf
+	return buf, nil
 }
 
-func (a *A) encode() []byte {
-	return a.Addr[:]
+func (a *A) encode() ([]byte, error) {
+	return a.Addr[:], nil
 }
 
-func (c *CNAME) encode() []byte {
+func (c *CNAME) encode() ([]byte, error) {
 	var buf []byte
 
-	for _, l := range c.Target {
-		buf = append(buf, byte(len(l)))
-		buf = append(buf, l[:]...)
+	buf, err := appendName(buf, c.Target)
+	if err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0)
 
-	return buf
+	return buf, nil
 }
 
-func (c *NS) encode() []byte {
+func (c *NS) encode() ([]byte, error) {
 	var buf []byte
 
-	for _, l := range c.Target {
-		buf = append(buf, byte(len(l)))
-		buf = append(buf, l[:]...)
+	buf, err := appendName(buf, c.Target)
+	if err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0)
 
-	return buf
+	return buf, nil
 }
 
-func (c *PTR) encode() []byte {
+func (c *PTR) encode() ([]byte, error) {
 	var buf []byte
 
-	for _, l := range c.Target {
-		buf = append(buf, byte(len(l)))
-		buf = append(buf, l[:]...)
+	buf, err := appendName(buf, c.Target)
+	if err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0)
 
-	return buf
+	return buf, nil
 }
 
-func (s *SOA) encode() []byte {
+func (s *SOA) encode() ([]byte, error) {
 	var buf []byte
 
-	for _, l := range s.MName {
-		buf = append(buf, byte(len(l)))
-		buf = append(buf, l[:]...)
+	buf, err := appendName(buf, s.MName)
+	if err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0)
 
-	for _, l := range s.RName {
-		buf = append(buf, byte(len(l)))
-		buf = append(buf, l[:]...)
+	buf, err = appendName(buf, s.RName)
+	if err != nil {
+		return nil, err
 	}
-	buf = append(buf, 0)
 
 	buf = binary.BigEndian.AppendUint32(buf, s.Serial)
 	buf = binary.BigEndian.AppendUint32(buf, s.Refresh)
@@ -613,9 +555,9 @@ func (s *SOA) encode() []byte {
 	buf = binary.BigEndian.AppendUint32(buf, s.Expire)
 	buf = binary.BigEndian.AppendUint32(buf, s.Minimum)
 
-	return buf
+	return buf, nil
 }
 
-func (u *Unknown) encode() []byte {
-	return u.Bytes
+func (u *Unknown) encode() ([]byte, error) {
+	return u.Bytes, nil
 }

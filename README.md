@@ -1,4 +1,4 @@
-A small DNS client written in go.
+A small self-contained DNS client written in Go.
 
  - A
  - NS
