@@ -5,7 +5,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"slices"
+	"strings"
 )
 
 // See RFC 1035 Section 4.1
@@ -86,64 +89,64 @@ var ErrLabel = errors.New("dns: invalid label")
 var ErrName = errors.New("dns: invalid name")
 var ErrData = errors.New("dns: invalid data")
 
-func (message *Message) Encode() ([]byte, error) {
+func (m Message) Encode() ([]byte, error) {
 	var err error
 	buf := make([]byte, 0, 512)
 
 	// 1035 Section 4.1.1
-	buf = binary.BigEndian.AppendUint16(buf, message.ID)
+	buf = binary.BigEndian.AppendUint16(buf, m.ID)
 
 	flags := uint16(0)
 
-	if message.Response {
+	if m.Response {
 		flags = uint16(1 << 15)
 	}
 
-	flags = flags | uint16((message.OpCode&0x0F)<<11)
+	flags = flags | uint16((m.OpCode&0x0F)<<11)
 
-	if message.Authoritative {
+	if m.Authoritative {
 		flags = flags | (1 << 10)
 	}
 
-	if message.Truncated {
+	if m.Truncated {
 		flags = flags | (1 << 9)
 	}
 
-	if message.RecursionDesired {
+	if m.RecursionDesired {
 		flags = flags | (1 << 8)
 	}
 
-	if message.RecursionAvailable {
+	if m.RecursionAvailable {
 		flags = flags | (1 << 7)
 	}
 
 	// 3 empty bits for Z
 
-	flags = flags | uint16(message.ResponseCode&0x0F)
+	flags = flags | uint16(m.ResponseCode&0x0F)
 	buf = binary.BigEndian.AppendUint16(buf, flags)
 
-	if len(message.Questions) >= 64*1024 {
+	if len(m.Questions) >= 64*1024 {
 		return nil, fmt.Errorf("%w: too many questions", ErrMessage)
 	}
-	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Questions)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Questions)))
 
-	if len(message.Answers) >= 64*1024 {
+	if len(m.Answers) >= 64*1024 {
 		return nil, fmt.Errorf("%w: too many answers", ErrMessage)
 	}
-	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Answers)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Answers)))
 
-	if len(message.Authorities) >= 64*1024 {
+	if len(m.Authorities) >= 64*1024 {
 		return nil, fmt.Errorf("%w: too many authorities", ErrMessage)
 	}
-	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Authorities)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Authorities)))
 
-	if len(message.Additional) >= 64*1024 {
+	if len(m.Additional) >= 64*1024 {
 		return nil, fmt.Errorf("%w: too many additional records", ErrMessage)
 	}
-	buf = binary.BigEndian.AppendUint16(buf, uint16(len(message.Additional)))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Additional)))
 
 	// 1035 Section 4.1.2
-	for _, q := range message.Questions {
+	for _, q := range m.Questions {
 		buf, err = appendName(buf, q.Name)
 		if err != nil {
 			return nil, err
@@ -153,17 +156,17 @@ func (message *Message) Encode() ([]byte, error) {
 		buf = binary.BigEndian.AppendUint16(buf, uint16(q.Class))
 	}
 
-	buf, err = appendRRs(buf, message.Answers)
+	buf, err = appendRRs(buf, m.Answers)
 	if err != nil {
 		return nil, err
 	}
 
-	buf, err = appendRRs(buf, message.Authorities)
+	buf, err = appendRRs(buf, m.Authorities)
 	if err != nil {
 		return nil, err
 	}
 
-	buf, err = appendRRs(buf, message.Additional)
+	buf, err = appendRRs(buf, m.Additional)
 	if err != nil {
 		return nil, err
 	}
@@ -560,4 +563,114 @@ func (s *SOA) encode() ([]byte, error) {
 
 func (u *Unknown) encode() ([]byte, error) {
 	return u.Bytes, nil
+}
+
+// Write a response to `w` in the presentation file format.
+func (m Message) Present(w io.Writer) error {
+	var opcode string
+	switch m.OpCode {
+	case OpQuery:
+		opcode = "QUERY"
+	case OpInverseQuery:
+		opcode = "INVERSE QUERY"
+	case OpStatus:
+		opcode = "STATUS"
+	}
+
+	var status string
+	switch m.ResponseCode {
+	case RSuccess:
+		status = "NOERROR"
+	case RFormatError:
+		status = "FORMERR"
+	case RServerFailure:
+		status = "SERVFAIL"
+	case RNameError:
+		status = "NXDOMAIN"
+	case RNotImplemented:
+		status = "NOTIMP"
+	case RRefused:
+		status = "REFUSED"
+	default:
+		status = fmt.Sprintf("RCODE%d", m.ResponseCode)
+	}
+
+	fmt.Fprintf(w, ";; HEADER:\n;; id=%d opcode=%s status=%s ", m.ID, opcode, status)
+
+	fmt.Fprintf(w, "flags=")
+	if m.Response {
+		fmt.Fprintf(w, "qr ")
+	}
+	if m.Authoritative {
+		fmt.Fprintf(w, "aa ")
+	}
+	if m.Truncated {
+		fmt.Fprintf(w, "tc ")
+	}
+	if m.RecursionDesired {
+		fmt.Fprintf(w, "rd ")
+	}
+	if m.RecursionAvailable {
+		fmt.Fprintf(w, "ra ")
+	}
+
+	fmt.Fprintf(w, "\n;; answers=%d authorities=%d additional=%d\n",
+		len(m.Answers), len(m.Authorities), len(m.Additional))
+
+	fmt.Fprintf(w, "\n;; ANSWERS:\n")
+	for _, rr := range m.Answers {
+		err := presentRR(w, m, rr)
+		if err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(w, "\n;; AUTHORITIES:\n")
+	for _, rr := range m.Authorities {
+		err := presentRR(w, m, rr)
+		if err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(w, "\n;; ADDITIONAL:\n")
+	for _, rr := range m.Additional {
+		err := presentRR(w, m, rr)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
+	if rr.Class != 1 {
+		fmt.Fprintf(w, "; unsupported CLASS %d\n", rr.Class)
+		return nil
+	}
+
+	switch rdata := rr.Data.(type) {
+	case *A:
+		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s\n",
+			strings.Join(rr.Name, "."), rr.TTL, "IN", "A", net.IP(rdata.Addr[:]).String())
+
+	case *CNAME:
+		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s.\n",
+			strings.Join(rr.Name, "."), rr.TTL, "IN", "CNAME", strings.Join(rdata.Target, "."))
+	//
+	// case TypeNS: // 1035 3.3.11
+	// case TypePTR: // 1035 3.3.12
+	//
+	case *SOA: // 1035 3.3.13
+		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s. %s. %d %d %d %d %d\n",
+			strings.Join(rr.Name, "."), rr.TTL, "IN", "SOA",
+			strings.Join(rdata.MName, "."), strings.Join(rdata.RName, "."),
+			rdata.Serial, rdata.Refresh, rdata.Retry, rdata.Expire, rdata.Minimum)
+
+	default:
+		fmt.Fprintf(w, "; unsupported TYPE %d\n", rr.Type)
+	}
+
+	return nil
 }

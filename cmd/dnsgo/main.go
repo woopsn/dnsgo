@@ -52,7 +52,7 @@ func main() {
 		log.Fatalf("fatal error: %v", err)
 	}
 
-	err = dns.Present(os.Stdout, response)
+	err = response.Present(os.Stdout)
 	if err != nil {
 		log.Fatalf("fatal error: %v", err)
 	}
