@@ -59,7 +59,7 @@ func TestEncodeResponseWithAnswer(t *testing.T) {
 				Type:  1,
 				Class: 1,
 				TTL:   300,
-				Data:  []byte{93, 184, 216, 34},
+				Data:  &A{Addr: [4]byte{93, 184, 216, 34}},
 			},
 		},
 	}
@@ -167,7 +167,7 @@ func TestEncodeAllSections(t *testing.T) {
 				Type:  1, // A
 				Class: 1,
 				TTL:   300,
-				Data:  []byte{93, 184, 216, 34},
+				Data:  &A{Addr: [4]byte{93, 184, 216, 34}},
 			},
 		},
 		Authorities: []ResourceRecord{
@@ -176,13 +176,7 @@ func TestEncodeAllSections(t *testing.T) {
 				Type:  2, // NS
 				Class: 1,
 				TTL:   3600,
-				// NS RDATA is a domain name: ns1.example.com, uncompressed.
-				Data: []byte{
-					3, 'n', 's', '1',
-					7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
-					3, 'c', 'o', 'm',
-					0,
-				},
+				Data:  &NS{Target: []string{"ns1", "example", "com"}},
 			},
 		},
 		Additional: []ResourceRecord{
@@ -191,7 +185,7 @@ func TestEncodeAllSections(t *testing.T) {
 				Type:  1, // A (glue for the name server)
 				Class: 1,
 				TTL:   3600,
-				Data:  []byte{192, 0, 2, 1},
+				Data:  &A{Addr: [4]byte{192, 0, 2, 1}},
 			},
 		},
 	}
@@ -285,7 +279,7 @@ func TestEncodeSectionCounts(t *testing.T) {
 
 	// Each zero-value question is a root name (1 byte) + TYPE + CLASS = 5
 	// bytes. Each zero-value RR is a root name + TYPE + CLASS + TTL +
-	// RDLENGTH = 11 bytes, with no RDATA.
+	// RDLENGTH = 11 bytes: a nil Data is written as no RDATA.
 	wantLen := 12 + 1*5 + (2+3+4)*11
 	if len(buf) != wantLen {
 		t.Errorf("encoded length = %d, want %d", len(buf), wantLen)
@@ -364,7 +358,7 @@ func TestEncodeNameValidation(t *testing.T) {
 // An invalid name in any section is rejected, not only in the question.
 func TestEncodeNameValidationEverySection(t *testing.T) {
 	bad := []string{"example", "", "com"}
-	rr := ResourceRecord{Name: bad, Type: 1, Class: 1, Data: []byte{192, 0, 2, 1}}
+	rr := ResourceRecord{Name: bad, Type: 1, Class: 1, Data: &A{Addr: [4]byte{192, 0, 2, 1}}}
 
 	tests := []struct {
 		name string
@@ -419,10 +413,10 @@ func TestEncodeDataLength(t *testing.T) {
 	}{
 		{0, nil},
 		{65535, nil},
-		{65536, ErrMessage},
+		{65536, ErrData},
 		// Well past 16 bits but under the 64 MiB mistake: 65536*2 + 4
 		// would wrap to an RDLENGTH of 4.
-		{65536*2 + 4, ErrMessage},
+		{65536*2 + 4, ErrData},
 	}
 
 	for _, s := range sections {
@@ -430,7 +424,7 @@ func TestEncodeDataLength(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/%d", s.name, sz.n), func(t *testing.T) {
 				var msg Message
 				s.set(&msg, []ResourceRecord{
-					{Name: []string{"example", "com"}, Type: 16, Class: 1, Data: make([]byte, sz.n)}, // TXT
+					{Name: []string{"example", "com"}, Type: 0xff00, Class: 1, Data: &Unknown{Bytes: make([]byte, sz.n)}}, // a private-use type
 				})
 
 				buf, err := msg.Encode()
@@ -452,6 +446,120 @@ func TestEncodeDataLength(t *testing.T) {
 				got := int(buf[off])<<8 | int(buf[off+1])
 				if got != sz.n {
 					t.Errorf("RDLENGTH = %d, want %d", got, sz.n)
+				}
+			})
+		}
+	}
+}
+
+// The RDATA Encode writes for each type, and the RDLENGTH in front of
+// it. Names in RDATA are written uncompressed, ending in the root label.
+func TestEncodeRData(t *testing.T) {
+	tests := []struct {
+		name string
+		typ  uint16
+		data RData
+		want []byte
+	}{
+		{"A", 1, &A{Addr: [4]byte{192, 0, 2, 1}}, []byte{192, 0, 2, 1}},
+		{"CNAME", 5, &CNAME{Target: []string{"www", "example", "com"}}, wireName("www", "example", "com")},
+		{"CNAME to the root", 5, &CNAME{Target: nil}, []byte{0}},
+		{"NS", 2, &NS{Target: []string{"ns1", "example", "com"}}, wireName("ns1", "example", "com")},
+		{"PTR", 12, &PTR{Target: []string{"example", "com"}}, wireName("example", "com")},
+		{"SOA", 6, &SOA{
+			MName:   []string{"ns1", "example", "com"},
+			RName:   []string{"hostmaster", "example", "com"},
+			Serial:  2026121101,
+			Refresh: 7200,
+			Retry:   3600,
+			Expire:  1209600,
+			Minimum: 300,
+		}, concat(
+			wireName("ns1", "example", "com"),
+			wireName("hostmaster", "example", "com"),
+			[]byte{
+				0x78, 0xc4, 0x27, 0x8d, // SERIAL
+				0x00, 0x00, 0x1c, 0x20, // REFRESH
+				0x00, 0x00, 0x0e, 0x10, // RETRY
+				0x00, 0x12, 0x75, 0x00, // EXPIRE
+				0x00, 0x00, 0x01, 0x2c, // MINIMUM
+			},
+		)},
+		{"SOA with root names", 6, &SOA{Serial: 1, Refresh: 2, Retry: 3, Expire: 4, Minimum: 5}, []byte{
+			0, 0,
+			0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 5,
+		}},
+		{"Unknown", 0xff00, &Unknown{Bytes: []byte{0xc0, 0x0c, 0xff}}, []byte{0xc0, 0x0c, 0xff}},
+		{"empty Unknown", 41, &Unknown{}, nil},
+		{"nil Data", 41, nil, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := Message{Answers: []ResourceRecord{{Name: nil, Type: tt.typ, Class: 1, Data: tt.data}}}
+			buf := mustEncode(t, msg)
+
+			// Header (12), root owner name (1), TYPE, CLASS, TTL (8), then
+			// RDLENGTH and RDATA.
+			const rdlengthAt = 12 + 1 + 8
+			if len(buf) < rdlengthAt+2 {
+				t.Fatalf("encoded message is %d bytes, too short to hold a record:\n%s", len(buf), hex.Dump(buf))
+			}
+			rdata := buf[rdlengthAt+2:]
+			if !bytes.Equal(rdata, tt.want) {
+				t.Errorf("RDATA mismatch\ngot:\n%s\nwant:\n%s", hex.Dump(rdata), hex.Dump(tt.want))
+			}
+			if got := int(buf[rdlengthAt])<<8 | int(buf[rdlengthAt+1]); got != len(tt.want) {
+				t.Errorf("RDLENGTH = %d, want %d", got, len(tt.want))
+			}
+		})
+	}
+}
+
+// Names inside RDATA follow the same rules as owner names, and Encode
+// rejects a record whose RDATA holds a bad one, in any section.
+func TestEncodeRDataNameValidation(t *testing.T) {
+	emptyLabel := []string{"example", "", "com"}
+	longLabel := []string{label(64), "com"}
+	longName := []string{label(63), label(63), label(63), label(62)} // 256 octets
+	good := []string{"example", "com"}
+
+	tests := []struct {
+		name    string
+		typ     uint16
+		data    RData
+		wantErr error
+	}{
+		{"CNAME with an empty label", 5, &CNAME{Target: emptyLabel}, ErrLabel},
+		{"CNAME with a 64-octet label", 5, &CNAME{Target: longLabel}, ErrLabel},
+		{"CNAME of 256 octets", 5, &CNAME{Target: longName}, ErrName},
+		{"NS with an empty label", 2, &NS{Target: emptyLabel}, ErrLabel},
+		{"PTR with an empty label", 12, &PTR{Target: emptyLabel}, ErrLabel},
+		{"SOA MNAME with an empty label", 6, &SOA{MName: emptyLabel, RName: good}, ErrLabel},
+		{"SOA RNAME with an empty label", 6, &SOA{MName: good, RName: emptyLabel}, ErrLabel},
+		{"SOA RNAME of 256 octets", 6, &SOA{MName: good, RName: longName}, ErrName},
+	}
+
+	sections := []struct {
+		name string
+		set  func(*Message, []ResourceRecord)
+	}{
+		{"answer", func(m *Message, rrs []ResourceRecord) { m.Answers = rrs }},
+		{"authority", func(m *Message, rrs []ResourceRecord) { m.Authorities = rrs }},
+		{"additional", func(m *Message, rrs []ResourceRecord) { m.Additional = rrs }},
+	}
+
+	for _, tt := range tests {
+		for _, s := range sections {
+			t.Run(tt.name+"/"+s.name, func(t *testing.T) {
+				var msg Message
+				s.set(&msg, []ResourceRecord{{Name: good, Type: tt.typ, Class: 1, Data: tt.data}})
+				buf, err := msg.Encode()
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("Encode() error = %v, want %v", err, tt.wantErr)
+				}
+				if buf != nil {
+					t.Errorf("Encode() returned %d bytes along with error %v, want nil", len(buf), err)
 				}
 			})
 		}

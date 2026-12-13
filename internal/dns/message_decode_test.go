@@ -157,43 +157,80 @@ func TestDecodeRoundTrip(t *testing.T) {
 			RecursionDesired: true,
 			Questions:        []Question{{Name: exampleCom, Type: 1, Class: 1}},
 			Answers: []ResourceRecord{
-				{Name: exampleCom, Type: 1, Class: 1, TTL: 300, Data: []byte{93, 184, 216, 34}},
+				{Name: exampleCom, Type: 1, Class: 1, TTL: 300, Data: &A{Addr: [4]byte{93, 184, 216, 34}}},
 			},
 			Authorities: []ResourceRecord{
-				{Name: exampleCom, Type: 2, Class: 1, TTL: 3600, Data: wireName("ns1", "example", "com")},
+				{Name: exampleCom, Type: 2, Class: 1, TTL: 3600, Data: &NS{Target: ns1}},
 			},
 			Additional: []ResourceRecord{
-				{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: []byte{192, 0, 2, 1}},
+				{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
 			},
 		}},
 		{"several records per section", Message{
 			Response: true,
 			Answers: []ResourceRecord{
-				{Name: exampleCom, Type: 1, Class: 1, TTL: 1, Data: []byte{192, 0, 2, 1}},
-				{Name: exampleCom, Type: 1, Class: 1, TTL: 2, Data: []byte{192, 0, 2, 2}},
+				{Name: exampleCom, Type: 1, Class: 1, TTL: 1, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
+				{Name: exampleCom, Type: 1, Class: 1, TTL: 2, Data: &A{Addr: [4]byte{192, 0, 2, 2}}},
 			},
 			Authorities: []ResourceRecord{
-				{Name: exampleCom, Type: 2, Class: 1, TTL: 3, Data: wireName("ns1", "example", "com")},
-				{Name: exampleCom, Type: 2, Class: 1, TTL: 4, Data: wireName("ns2", "example", "com")},
+				{Name: exampleCom, Type: 2, Class: 1, TTL: 3, Data: &NS{Target: ns1}},
+				{Name: exampleCom, Type: 2, Class: 1, TTL: 4, Data: &NS{Target: []string{"ns2", "example", "com"}}},
 			},
 			Additional: []ResourceRecord{
-				{Name: ns1, Type: 1, Class: 1, TTL: 5, Data: []byte{192, 0, 2, 3}},
-				{Name: ns1, Type: 28, Class: 1, TTL: 6, Data: make([]byte, 16)},
+				{Name: ns1, Type: 1, Class: 1, TTL: 5, Data: &A{Addr: [4]byte{192, 0, 2, 3}}},
+				{Name: ns1, Type: 28, Class: 1, TTL: 6, Data: &Unknown{Bytes: make([]byte, 16)}}, // AAAA: not parsed yet
 			},
 		}},
 		{"empty RDATA", Message{
 			Additional: []ResourceRecord{
-				{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: nil}, // EDNS OPT
+				{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: &Unknown{}}, // EDNS OPT
 			},
 		}},
 		{"largest TTL", Message{
 			Answers: []ResourceRecord{
-				{Name: exampleCom, Type: 1, Class: 1, TTL: 0xffffffff, Data: []byte{192, 0, 2, 1}},
+				{Name: exampleCom, Type: 1, Class: 1, TTL: 0xffffffff, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
 			},
 		}},
 		{"largest RDATA", Message{
 			Answers: []ResourceRecord{
-				{Name: exampleCom, Type: 16, Class: 1, TTL: 60, Data: bytes.Repeat([]byte{0xab}, 65535)},
+				{Name: exampleCom, Type: 0xff00, Class: 1, TTL: 60, Data: &Unknown{Bytes: bytes.Repeat([]byte{0xab}, 65535)}}, // a private-use type
+			},
+		}},
+		{"each RDATA type", Message{
+			Response: true,
+			Answers: []ResourceRecord{
+				{Name: []string{"www", "example", "com"}, Type: 5, Class: 1, TTL: 60, Data: &CNAME{Target: exampleCom}},
+				{Name: exampleCom, Type: 1, Class: 1, TTL: 60, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
+				{Name: []string{"1", "2", "0", "192", "in-addr", "arpa"}, Type: 12, Class: 1, TTL: 60, Data: &PTR{Target: exampleCom}},
+			},
+			Authorities: []ResourceRecord{
+				{Name: exampleCom, Type: 6, Class: 1, TTL: 3600, Data: &SOA{
+					MName: ns1, RName: []string{"hostmaster", "example", "com"},
+					Serial: 2026121101, Refresh: 7200, Retry: 3600, Expire: 1209600, Minimum: 300,
+				}},
+				{Name: exampleCom, Type: 2, Class: 1, TTL: 3600, Data: &NS{Target: ns1}},
+			},
+		}},
+		{"root names in RDATA", Message{
+			Answers: []ResourceRecord{
+				{Name: exampleCom, Type: 5, Class: 1, Data: &CNAME{Target: nil}},
+				{Name: nil, Type: 6, Class: 1, Data: &SOA{MName: nil, RName: nil}},
+			},
+		}},
+		{"SOA numbers at their maximum", Message{
+			Answers: []ResourceRecord{
+				{Name: exampleCom, Type: 6, Class: 1, Data: &SOA{
+					MName: ns1, RName: ns1,
+					Serial: 0xffffffff, Refresh: 0xffffffff, Retry: 0xffffffff, Expire: 0xffffffff, Minimum: 0xffffffff,
+				}},
+			},
+		}},
+		{"RDATA in another class stays raw", Message{
+			Answers: []ResourceRecord{
+				// version.bind CH TXT, and a Chaosnet A record: a name and
+				// a 16-bit address, not 4 bytes of IPv4.
+				{Name: []string{"version", "bind"}, Type: 16, Class: 3, Data: &Unknown{Bytes: []byte("\x069.18.0")}},
+				{Name: exampleCom, Type: 1, Class: 3, Data: &Unknown{Bytes: concat(wireName("ch", "example"), []byte{0x01, 0x02})}},
 			},
 		}},
 		{"63-octet label", Message{
@@ -219,8 +256,9 @@ func TestDecodeRoundTrip(t *testing.T) {
 
 // compressedResponse is an authoritative answer for example.com A, laid
 // out the way a real server would send it: names after the first use
-// compression pointers (RFC 1035 4.1.4). The offsets in the comments are
-// what the pointers refer to.
+// compression pointers (RFC 1035 4.1.4), including the name in the NS
+// record's RDATA. The offsets in the comments are what the pointers refer
+// to.
 var compressedResponse = concat(
 	// 0: Header. QR AA RD RA, 1 question, 1 answer, 1 authority, 3 additional.
 	header(0xbeef, 0x8580, 1, 1, 1, 3),
@@ -244,35 +282,35 @@ var compressedResponse = concat(
 	},
 
 	// 45: Authority: example.com 3600 IN NS ns1.example.com
-	// (RDATA left uncompressed: see the note on TestDecodeCompressed.)
 	[]byte{
 		0xc0, 0x0c, // pointer to offset 12
 		0x00, 0x02, 0x00, 0x01,
 		0x00, 0x00, 0x0e, 0x10,
-		0x00, 0x11, // RDLENGTH 17
-		3, 'n', 's', '1', 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0,
+		0x00, 0x06, // RDLENGTH 6
+		3, 'n', 's', '1', // 57: the RDATA is a label...
+		0xc0, 0x0c, // ...then a pointer to offset 12 for the rest
 	},
 
-	// 74: Additional: ns1.example.com 3600 IN A 192.0.2.1
+	// 63: Additional: ns1.example.com 3600 IN A 192.0.2.1
 	[]byte{
-		3, 'n', 's', '1', // 74: a label...
-		0xc0, 0x0c, // ...then a pointer to offset 12 for the rest
+		0xc0, 0x39, // pointer to offset 57: into the NS RDATA, which itself ends in a pointer
 		0x00, 0x01, 0x00, 0x01,
 		0x00, 0x00, 0x0e, 0x10,
 		0x00, 0x04,
 		192, 0, 2, 1,
 	},
 
-	// 94: Additional: ns1.example.com 3600 IN A 192.0.2.2
+	// 79: Additional: ns1.example.com 3600 IN A 192.0.2.2
 	[]byte{
-		0xc0, 0x4a, // pointer to offset 74, which itself ends in a pointer
+		3, 'n', 's', '1', // a label...
+		0xc0, 0x0c, // ...then a pointer to offset 12
 		0x00, 0x01, 0x00, 0x01,
 		0x00, 0x00, 0x0e, 0x10,
 		0x00, 0x04,
 		192, 0, 2, 2,
 	},
 
-	// 110: Additional: EDNS OPT pseudo-record, as dig and most resolvers
+	// 99: Additional: EDNS OPT pseudo-record, as dig and most resolvers
 	// send. Root name, TYPE 41, CLASS holds the UDP payload size.
 	[]byte{
 		0,          // root name
@@ -284,13 +322,8 @@ var compressedResponse = concat(
 )
 
 // Name compression: a whole name as a pointer, a label followed by a
-// pointer, and a pointer to a name that itself ends in a pointer.
-//
-// Not covered yet: names inside RDATA (NS, CNAME, MX, SOA and so on) can
-// be compressed too, with pointers relative to the whole message. Copied
-// as raw bytes into Data, those pointers mean nothing once the message is
-// gone. How to handle that is a decision for later; this fixture keeps
-// its NS RDATA uncompressed so Data can stay opaque for now.
+// pointer, a pointer to a name that itself ends in a pointer, and a
+// compressed name inside RDATA that a later name points into.
 func TestDecodeCompressed(t *testing.T) {
 	exampleCom := []string{"example", "com"}
 	ns1 := []string{"ns1", "example", "com"}
@@ -303,19 +336,256 @@ func TestDecodeCompressed(t *testing.T) {
 		RecursionAvailable: true,
 		Questions:          []Question{{Name: exampleCom, Type: 1, Class: 1}},
 		Answers: []ResourceRecord{
-			{Name: exampleCom, Type: 1, Class: 1, TTL: 300, Data: []byte{93, 184, 216, 34}},
+			{Name: exampleCom, Type: 1, Class: 1, TTL: 300, Data: &A{Addr: [4]byte{93, 184, 216, 34}}},
 		},
 		Authorities: []ResourceRecord{
-			{Name: exampleCom, Type: 2, Class: 1, TTL: 3600, Data: wireName("ns1", "example", "com")},
+			{Name: exampleCom, Type: 2, Class: 1, TTL: 3600, Data: &NS{Target: ns1}},
 		},
 		Additional: []ResourceRecord{
-			{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: []byte{192, 0, 2, 1}},
-			{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: []byte{192, 0, 2, 2}},
-			{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: nil},
+			{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
+			{Name: ns1, Type: 1, Class: 1, TTL: 3600, Data: &A{Addr: [4]byte{192, 0, 2, 2}}},
+			{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: &Unknown{}},
 		},
 	}
 
 	assertMessage(t, mustDecode(t, compressedResponse), want)
+}
+
+// compressedSOA is a NODATA answer: www.example.com has no AAAA record.
+// The answer section is empty and the authority section holds the zone's
+// SOA (RFC 2308), with both names in its RDATA compressed.
+var compressedSOA = concat(
+	// 0: Header. QR AA RD, 1 question, 0 answers, 1 authority.
+	header(0xcafe, 0x8500, 1, 0, 1, 0),
+
+	// 12: Question: www.example.com AAAA IN
+	[]byte{
+		3, 'w', 'w', 'w', // 12
+		7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', // 16
+		3, 'c', 'o', 'm', // 24
+		0,
+		0x00, 0x1c, // QTYPE AAAA
+		0x00, 0x01,
+	},
+
+	// 33: Authority: example.com 300 IN SOA ns1.example.com. hostmaster.example.com. (...)
+	[]byte{
+		0xc0, 0x10, // pointer to offset 16: example.com
+		0x00, 0x06, 0x00, 0x01,
+		0x00, 0x00, 0x01, 0x2c,
+		0x00, 0x27, // RDLENGTH 39 = 6 + 13 + 20
+		3, 'n', 's', '1', 0xc0, 0x10, // 45: MNAME, ending in a pointer to example.com
+		10, 'h', 'o', 's', 't', 'm', 'a', 's', 't', 'e', 'r', 0xc0, 0x10, // 51: RNAME, the same
+		0x78, 0xc4, 0x27, 0x8d, // SERIAL  2026121101
+		0x00, 0x00, 0x1c, 0x20, // REFRESH 7200
+		0x00, 0x00, 0x0e, 0x10, // RETRY   3600
+		0x00, 0x12, 0x75, 0x00, // EXPIRE  1209600
+		0x00, 0x00, 0x01, 0x2c, // MINIMUM 300
+	},
+)
+
+// Both SOA names expand, and the five numbers come out in RFC 1035 3.3.13
+// order. Each number is different, so two swapped fields show up.
+func TestDecodeCompressedSOA(t *testing.T) {
+	want := Message{
+		ID:               0xcafe,
+		Response:         true,
+		Authoritative:    true,
+		RecursionDesired: true,
+		Questions:        []Question{{Name: []string{"www", "example", "com"}, Type: 28, Class: 1}},
+		Authorities: []ResourceRecord{
+			{Name: []string{"example", "com"}, Type: 6, Class: 1, TTL: 300, Data: &SOA{
+				MName:   []string{"ns1", "example", "com"},
+				RName:   []string{"hostmaster", "example", "com"},
+				Serial:  2026121101,
+				Refresh: 7200,
+				Retry:   3600,
+				Expire:  1209600,
+				Minimum: 300,
+			}},
+		},
+	}
+
+	assertMessage(t, mustDecode(t, compressedSOA), want)
+}
+
+// Decoding RDATA, one record at a time. Each input is a header, the
+// question at offset 12 (example.com A IN unless the case gives another,
+// so pointers have something to point at), then one answer record owned
+// by that name, with the given TYPE, CLASS and RDATA and RDLENGTH
+// len(rdata). Any trailing bytes come after the record. With the usual
+// question, the RDATA starts at offset 41.
+//
+// Typed RDATA is only parsed in class IN: RDATA formats can differ by
+// class (RFC 1035 3.2.4), so other classes keep their bytes as Unknown.
+// Within IN, a type Decode doesn't parse yet is Unknown too.
+func TestDecodeRData(t *testing.T) {
+	exampleCom := []string{"example", "com"}
+	ptr := []byte{0xc0, 0x0c} // pointer to example.com in the question
+
+	tests := []struct {
+		name     string
+		typ      uint16
+		class    uint16
+		question []byte // name at offset 12, if not example.com
+		rdata    []byte
+		trailing []byte // bytes after the record
+		want     RData  // nil means Decode must fail
+	}{
+		{name: "A", typ: 1, class: 1, rdata: []byte{192, 0, 2, 1}, want: &A{Addr: [4]byte{192, 0, 2, 1}}},
+		{name: "A of 3 bytes", typ: 1, class: 1, rdata: []byte{192, 0, 2}},
+		{name: "A of 5 bytes", typ: 1, class: 1, rdata: []byte{192, 0, 2, 1, 0}},
+		{name: "A of 0 bytes", typ: 1, class: 1, rdata: nil},
+		{name: "A in class CH", typ: 1, class: 3, rdata: []byte{1, 2, 3}, want: &Unknown{Bytes: []byte{1, 2, 3}}},
+
+		{name: "CNAME uncompressed", typ: 5, class: 1, rdata: wireName("www", "example", "net"),
+			want: &CNAME{Target: []string{"www", "example", "net"}}},
+		{name: "CNAME that is only a pointer", typ: 5, class: 1, rdata: ptr, want: &CNAME{Target: exampleCom}},
+		{name: "CNAME label then pointer", typ: 5, class: 1, rdata: concat([]byte{3, 'w', 'w', 'w'}, ptr),
+			want: &CNAME{Target: []string{"www", "example", "com"}}},
+		{name: "CNAME to the root", typ: 5, class: 1, rdata: []byte{0}, want: &CNAME{Target: nil}},
+		{name: "NS label then pointer", typ: 2, class: 1, rdata: concat([]byte{3, 'n', 's', '1'}, ptr),
+			want: &NS{Target: []string{"ns1", "example", "com"}}},
+		{name: "PTR label then pointer", typ: 12, class: 1, rdata: concat([]byte{4, 'h', 'o', 's', 't'}, ptr),
+			want: &PTR{Target: []string{"host", "example", "com"}}},
+		// RFC 3597 4: types from after RFC 1035 never use compression, so
+		// for them 0xc0 0x0c is just two bytes.
+		{name: "pointer bytes in a type Decode doesn't parse", typ: 0xff00, class: 1, rdata: ptr,
+			want: &Unknown{Bytes: ptr}},
+		{name: "CNAME in class CH", typ: 5, class: 3, rdata: ptr, want: &Unknown{Bytes: ptr}},
+		{name: "empty RDATA in a type Decode doesn't parse", typ: 0xff00, class: 1, rdata: nil, want: &Unknown{}},
+
+		// The name in RDATA has to fill RDLENGTH exactly.
+		{name: "CNAME with RDLENGTH 0", typ: 5, class: 1, rdata: nil},
+		{name: "CNAME with a byte after the name", typ: 5, class: 1, rdata: concat(ptr, []byte{0})},
+		{
+			// RDLENGTH says 4, but the name "www" needs a 5th byte to end.
+			// The record is followed by a 0 byte, so a decoder that reads
+			// the name without stopping at RDLENGTH finds an ending.
+			name: "CNAME that runs past RDLENGTH", typ: 5, class: 1,
+			rdata: []byte{3, 'w', 'w', 'w'}, trailing: []byte{0},
+		},
+		{
+			// Same, with the pointer cut in half by RDLENGTH.
+			name: "CNAME pointer split by RDLENGTH", typ: 5, class: 1,
+			rdata: []byte{3, 'w', 'w', 'w', 0xc0}, trailing: []byte{0x0c},
+		},
+		{name: "CNAME with a bad label type", typ: 5, class: 1, rdata: []byte{0x81, 'a', 0}},
+		{
+			// The pointer at offset 41 points to itself.
+			name: "CNAME pointer to itself", typ: 5, class: 1, rdata: []byte{0xc0, 41},
+		},
+		{
+			// Offset 41 is a pointer to 43, after it, which is "www" ending
+			// in a pointer back to 12. Pointers only go backward.
+			name: "CNAME pointer forward", typ: 5, class: 1,
+			rdata: concat([]byte{0xc0, 43, 3, 'w', 'w', 'w'}, ptr),
+		},
+		{
+			// The question's name is 255 octets, the longest allowed.
+			// "abc" plus a pointer to it is 4 + 255 once expanded.
+			name: "CNAME over 255 octets through a pointer", typ: 5, class: 1,
+			question: wireName(label(63), label(63), label(63), label(61)),
+			rdata:    concat([]byte{3, 'a', 'b', 'c'}, ptr),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qname := tt.question
+			if qname == nil {
+				qname = wireName("example", "com")
+			}
+			input := concat(
+				header(0, 0x8000, 1, 1, 0, 0),
+				qname, []byte{0x00, 0x01, 0x00, 0x01},
+				oneRR(tt.typ, tt.class, tt.rdata),
+				tt.trailing,
+			)
+
+			msg, err := decode(t, input)
+			if tt.want == nil {
+				if err == nil {
+					t.Errorf("Decode() succeeded, want error\ninput:\n%s\ndecoded:\n%s", hex.Dump(input), formatMessage(msg))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Decode() returned error: %v\ninput:\n%s", err, hex.Dump(input))
+			}
+			if len(msg.Answers) != 1 {
+				t.Fatalf("decoded %d answers, want 1:\n%s", len(msg.Answers), formatMessage(msg))
+			}
+			got := normalizeRData(msg.Answers[0].Data)
+			if !reflect.DeepEqual(got, normalizeRData(tt.want)) {
+				t.Errorf("Data = %s, want %s", formatRData(msg.Answers[0].Data), formatRData(tt.want))
+			}
+		})
+	}
+}
+
+// SOA RDATA is two names and exactly 20 bytes of numbers.
+func TestDecodeSOALength(t *testing.T) {
+	names := concat([]byte{3, 'n', 's', '1', 0xc0, 0x0c}, []byte{0xc0, 0x0c})
+	numbers := bytes.Repeat([]byte{0x01}, 20)
+
+	tests := []struct {
+		name     string
+		rdata    []byte
+		trailing []byte
+		ok       bool
+	}{
+		{name: "two names and 20 bytes", rdata: concat(names, numbers), ok: true},
+		{name: "one byte short", rdata: concat(names, numbers[:19])},
+		{name: "one byte long", rdata: concat(names, numbers, []byte{0})},
+		{name: "no numbers", rdata: names},
+		{name: "only MNAME", rdata: names[:6]},
+		{name: "empty", rdata: nil},
+		{
+			// The record is the last thing in the message, so reading the
+			// numbers without checking RDLENGTH runs off the end of the
+			// buffer.
+			name: "short, at the end of the message", rdata: concat(names, numbers[:4]),
+		},
+		{
+			// Here the 16 missing bytes are in the message, after the
+			// record: a decoder that reads 20 bytes without checking
+			// RDLENGTH takes them as the SOA's numbers.
+			name: "short, with the rest after the record", rdata: concat(names, numbers[:4]),
+			trailing: numbers[4:],
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			input := concat(
+				header(0, 0x8000, 1, 1, 0, 0),
+				wireName("example", "com"), []byte{0x00, 0x06, 0x00, 0x01},
+				oneRR(6, 1, tt.rdata),
+				tt.trailing,
+			)
+			msg, err := decode(t, input)
+			if tt.ok && err != nil {
+				t.Errorf("Decode() returned error: %v\ninput:\n%s", err, hex.Dump(input))
+			}
+			if !tt.ok && err == nil {
+				t.Errorf("Decode() succeeded, want error\ninput:\n%s\ndecoded:\n%s", hex.Dump(input), formatMessage(msg))
+			}
+		})
+	}
+}
+
+// oneRR builds a resource record owned by the name at offset 12, with a
+// TTL of 3600 and RDLENGTH len(rdata).
+func oneRR(typ, class uint16, rdata []byte) []byte {
+	rdlength := len(rdata)
+	return concat(
+		[]byte{0xc0, 0x0c},
+		[]byte{byte(typ >> 8), byte(typ), byte(class >> 8), byte(class)},
+		[]byte{0, 0, 0x0e, 0x10},
+		[]byte{byte(rdlength >> 8), byte(rdlength)},
+		rdata,
+	)
 }
 
 // Every prefix of a valid message is missing something the header
@@ -324,6 +594,7 @@ func TestDecodeCompressed(t *testing.T) {
 func TestDecodeTruncated(t *testing.T) {
 	inputs := map[string][]byte{
 		"compressed response": compressedResponse,
+		"compressed SOA":      compressedSOA,
 	}
 	// Uncompressed messages too, written by Encode.
 	for name, msg := range map[string]Message{
@@ -334,7 +605,7 @@ func TestDecodeTruncated(t *testing.T) {
 		"answer": {
 			Response: true,
 			Answers: []ResourceRecord{
-				{Name: []string{"example", "com"}, Type: 1, Class: 1, TTL: 300, Data: []byte{93, 184, 216, 34}},
+				{Name: []string{"example", "com"}, Type: 1, Class: 1, TTL: 300, Data: &A{Addr: [4]byte{93, 184, 216, 34}}},
 			},
 		},
 	} {
@@ -468,22 +739,35 @@ func TestDecodeBadNames(t *testing.T) {
 // overwritten, so Decode has to copy what it keeps (RDATA in
 // particular) rather than slice into its input.
 func TestDecodeDoesNotAliasInput(t *testing.T) {
-	buf := bytes.Clone(compressedResponse)
-	got := mustDecode(t, buf)
-	before := formatMessage(got)
-
-	for i := range buf {
-		buf[i] = 0xff
+	inputs := map[string][]byte{
+		"compressed response": compressedResponse,
+		"RDATA kept as raw bytes": concat(
+			header(0, 0x8000, 0, 1, 0, 0),
+			[]byte{0, 0xff, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0x00, 0x04, 1, 2, 3, 4}, // . IN TYPE65280
+		),
 	}
+	for name, input := range inputs {
+		t.Run(name, func(t *testing.T) {
+			buf := bytes.Clone(input)
+			got := mustDecode(t, buf)
+			before := formatMessage(got)
 
-	if after := formatMessage(got); after != before {
-		t.Errorf("decoded message changed when the input buffer was overwritten\nbefore:\n%s\nafter:\n%s",
-			before, after)
+			for i := range buf {
+				buf[i] = 0xff
+			}
+
+			if after := formatMessage(got); after != before {
+				t.Errorf("decoded message changed when the input buffer was overwritten\nbefore:\n%s\nafter:\n%s",
+					before, after)
+			}
+		})
 	}
 }
 
-// assertMessage compares two messages, treating nil and empty slices as
-// equal (a decoder may return either for an empty section or root name).
+// assertMessage compares two messages field by field, treating nil and
+// empty slices as equal (a decoder may return either for an empty
+// section, a root name or empty RDATA). Fields that aren't part of the
+// message itself aren't compared.
 func assertMessage(t *testing.T, got, want Message) {
 	t.Helper()
 	if !reflect.DeepEqual(normalize(got), normalize(want)) {
@@ -491,52 +775,90 @@ func assertMessage(t *testing.T, got, want Message) {
 	}
 }
 
-func normalize(m Message) Message {
-	// TEMPORARY: Raw is a stopgap until names inside RDATA are expanded
-	// during Decode. Remove this line along with the field.
-	m.Raw = nil
-	if len(m.Questions) == 0 {
-		m.Questions = nil
-	} else {
-		qs := make([]Question, len(m.Questions))
-		for i, q := range m.Questions {
-			if len(q.Name) == 0 {
-				q.Name = nil
-			}
-			qs[i] = q
-		}
-		m.Questions = qs
+// compared holds the parts of a message that assertMessage compares.
+type compared struct {
+	ID                 uint16
+	Response           bool
+	OpCode             OpCode
+	Authoritative      bool
+	Truncated          bool
+	RecursionDesired   bool
+	RecursionAvailable bool
+	ResponseCode       ResponseCode
+
+	Questions                        []Question
+	Answers, Authorities, Additional []ResourceRecord
+}
+
+func normalize(m Message) compared {
+	c := compared{
+		ID:                 m.ID,
+		Response:           m.Response,
+		OpCode:             m.OpCode,
+		Authoritative:      m.Authoritative,
+		Truncated:          m.Truncated,
+		RecursionDesired:   m.RecursionDesired,
+		RecursionAvailable: m.RecursionAvailable,
+		ResponseCode:       m.ResponseCode,
 	}
-	m.Answers = normalizeRRs(m.Answers)
-	m.Authorities = normalizeRRs(m.Authorities)
-	m.Additional = normalizeRRs(m.Additional)
-	return m
+	for _, q := range m.Questions {
+		c.Questions = append(c.Questions, Question{Name: normalizeName(q.Name), Type: q.Type, Class: q.Class})
+	}
+	c.Answers = normalizeRRs(m.Answers)
+	c.Authorities = normalizeRRs(m.Authorities)
+	c.Additional = normalizeRRs(m.Additional)
+	return c
 }
 
 func normalizeRRs(rrs []ResourceRecord) []ResourceRecord {
-	if len(rrs) == 0 {
-		return nil
-	}
-	out := make([]ResourceRecord, len(rrs))
-	for i, rr := range rrs {
-		if len(rr.Name) == 0 {
-			rr.Name = nil
-		}
-		if len(rr.Data) == 0 {
-			rr.Data = nil
-		}
-		// TEMPORARY: see m.Raw in normalize.
-		rr.DataOffset = 0
-		out[i] = rr
+	var out []ResourceRecord
+	for _, rr := range rrs {
+		out = append(out, ResourceRecord{
+			Name:  normalizeName(rr.Name),
+			Type:  rr.Type,
+			Class: rr.Class,
+			TTL:   rr.TTL,
+			Data:  normalizeRData(rr.Data),
+		})
 	}
 	return out
+}
+
+func normalizeName(name []string) []string {
+	if len(name) == 0 {
+		return nil
+	}
+	return name
+}
+
+// normalizeRData returns a copy of d with empty slices set to nil. It
+// leaves d itself alone, since the caller may still be using it.
+func normalizeRData(d RData) RData {
+	switch d := d.(type) {
+	case *CNAME:
+		return &CNAME{Target: normalizeName(d.Target)}
+	case *NS:
+		return &NS{Target: normalizeName(d.Target)}
+	case *PTR:
+		return &PTR{Target: normalizeName(d.Target)}
+	case *SOA:
+		c := *d
+		c.MName = normalizeName(d.MName)
+		c.RName = normalizeName(d.RName)
+		return &c
+	case *Unknown:
+		if len(d.Bytes) == 0 {
+			return &Unknown{}
+		}
+	}
+	return d
 }
 
 // formatMessage prints a message one field or record per line, so two
 // of them can be compared by eye.
 func formatMessage(m Message) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "  ID=0x%04x Response=%t OpCode=%d AA=%t TC=%t RD=%t RA=%t RCode=%d\n",
+	fmt.Fprintf(&b, "  ID=0x%04x Response=%t OpCode=%d AA=%t TC=%t RD=%t RA=%t ResponseCode=%d\n",
 		m.ID, m.Response, m.OpCode, m.Authoritative, m.Truncated,
 		m.RecursionDesired, m.RecursionAvailable, m.ResponseCode)
 	for _, q := range m.Questions {
@@ -551,15 +873,36 @@ func formatMessage(m Message) string {
 		{"additional", m.Additional},
 	} {
 		for _, rr := range s.rrs {
-			data := hex.EncodeToString(rr.Data)
-			if len(data) > 64 {
-				data = fmt.Sprintf("%s... (%d bytes)", data[:64], len(rr.Data))
-			}
 			fmt.Fprintf(&b, "  %s %s type=%d class=%d ttl=%d data=%s\n",
-				s.name, formatName(rr.Name), rr.Type, rr.Class, rr.TTL, data)
+				s.name, formatName(rr.Name), rr.Type, rr.Class, rr.TTL, formatRData(rr.Data))
 		}
 	}
 	return b.String()
+}
+
+func formatRData(d RData) string {
+	switch d := d.(type) {
+	case nil:
+		return "nil"
+	case *A:
+		return fmt.Sprintf("A{%d.%d.%d.%d}", d.Addr[0], d.Addr[1], d.Addr[2], d.Addr[3])
+	case *CNAME:
+		return "CNAME{" + formatName(d.Target) + "}"
+	case *NS:
+		return "NS{" + formatName(d.Target) + "}"
+	case *PTR:
+		return "PTR{" + formatName(d.Target) + "}"
+	case *SOA:
+		return fmt.Sprintf("SOA{%s %s %d %d %d %d %d}", formatName(d.MName), formatName(d.RName),
+			d.Serial, d.Refresh, d.Retry, d.Expire, d.Minimum)
+	case *Unknown:
+		data := hex.EncodeToString(d.Bytes)
+		if len(data) > 64 {
+			data = fmt.Sprintf("%s... (%d bytes)", data[:64], len(d.Bytes))
+		}
+		return "Unknown{" + data + "}"
+	}
+	return fmt.Sprintf("%T%+v", d, d)
 }
 
 func formatName(name []string) string {

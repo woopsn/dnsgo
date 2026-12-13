@@ -23,7 +23,7 @@ var exampleA = Question{Name: []string{"example", "com"}, Type: 1, Class: 1} // 
 
 // The address in the real reply. Decoys carry other addresses, so a test
 // can tell which datagram Query returned.
-var goodIP = []byte{192, 0, 2, 1}
+var goodIP = [4]byte{192, 0, 2, 1}
 
 // handler answers one query. It sends any number of datagrams back to
 // the client, in order, with send.
@@ -69,7 +69,7 @@ func startServer(t *testing.T, h handler) string {
 
 // response builds the reply to query: the same ID and question, with
 // one A record answer for ip.
-func response(query Message, ip []byte) Message {
+func response(query Message, ip [4]byte) Message {
 	return Message{
 		ID:                 query.ID,
 		Response:           true,
@@ -78,7 +78,7 @@ func response(query Message, ip []byte) Message {
 		RecursionAvailable: true,
 		Questions:          slices.Clone(query.Questions),
 		Answers: []ResourceRecord{
-			{Name: query.Questions[0].Name, Type: 1, Class: 1, TTL: 300, Data: ip},
+			{Name: query.Questions[0].Name, Type: 1, Class: 1, TTL: 300, Data: &A{Addr: ip}},
 		},
 	}
 }
@@ -139,7 +139,10 @@ func mustQuery(t *testing.T, server string) Message {
 	if err != nil {
 		t.Fatalf("Query() returned error: %v", err)
 	}
-	if len(msg.Answers) != 1 || !bytes.Equal(msg.Answers[0].Data, goodIP) {
+	if len(msg.Answers) != 1 {
+		t.Fatalf("Query() returned the wrong reply:\n%s", formatMessage(msg))
+	}
+	if a, ok := msg.Answers[0].Data.(*A); !ok || a.Addr != goodIP {
 		t.Fatalf("Query() returned the wrong reply:\n%s", formatMessage(msg))
 	}
 	return msg
@@ -226,7 +229,7 @@ func TestQueryRandomID(t *testing.T) {
 func TestQueryIgnoresMismatchedReplies(t *testing.T) {
 	decoy := func(change func(*Message)) func(*testing.T, Message) []byte {
 		return func(t *testing.T, q Message) []byte {
-			r := response(q, []byte{192, 0, 2, 66})
+			r := response(q, [4]byte{192, 0, 2, 66})
 			change(&r)
 			return wire(t, r)
 		}
@@ -264,7 +267,7 @@ func TestQueryIgnoresMismatchedReplies(t *testing.T) {
 // doesn't decode. Decoded with what's left of the first decoy after it,
 // it becomes a complete reply with the right ID.
 func TestQueryDecodesOnlyDatagram(t *testing.T) {
-	bad := []byte{192, 0, 2, 66}
+	bad := [4]byte{192, 0, 2, 66}
 	server := startServer(t, replyWith(
 		func(t *testing.T, q Message) []byte {
 			r := response(q, bad)
@@ -292,7 +295,7 @@ func TestQueryIgnoresOtherSources(t *testing.T) {
 	defer spoofer.Close()
 
 	server := startServer(t, func(t *testing.T, q Message, client net.Addr, send func([]byte) error) {
-		if _, err := spoofer.WriteTo(wire(t, response(q, []byte{192, 0, 2, 66})), client); err != nil {
+		if _, err := spoofer.WriteTo(wire(t, response(q, [4]byte{192, 0, 2, 66})), client); err != nil {
 			t.Errorf("spoofer: %v", err)
 		}
 		time.Sleep(50 * time.Millisecond) // let the spoof arrive first
@@ -305,10 +308,10 @@ func TestQueryIgnoresOtherSources(t *testing.T) {
 // NXDOMAIN (and any other RCODE) is an answer from the server, not a
 // failure to get one: Query returns the message and a nil error, and the
 // caller looks at ResponseCode.
-func TestQueryReturnsErrorRCodes(t *testing.T) {
-	for _, rcode := range []RCode{RNameError, RServerFailure, RRefused} {
+func TestQueryReturnsErrorResponseCodes(t *testing.T) {
+	for _, rcode := range []ResponseCode{RNameError, RServerFailure, RRefused} {
 		server := startServer(t, func(t *testing.T, q Message, c net.Addr, send func([]byte) error) {
-			r := response(q, nil)
+			r := response(q, [4]byte{})
 			r.Answers = nil
 			r.ResponseCode = rcode
 			send(wire(t, r))
@@ -331,10 +334,10 @@ func TestQueryFull512ByteReply(t *testing.T) {
 	sent := make(chan Message, 1)
 	server := startServer(t, func(t *testing.T, q Message, c net.Addr, send func([]byte) error) {
 		r := response(q, goodIP)
-		filler := ResourceRecord{Name: q.Questions[0].Name, Type: 16, Class: 1, TTL: 300} // TXT
+		filler := ResourceRecord{Name: q.Questions[0].Name, Type: 0xff00, Class: 1, TTL: 300, Data: &Unknown{}} // a private-use type
 		r.Additional = []ResourceRecord{filler}
 		base := len(wire(t, r))
-		r.Additional[0].Data = bytes.Repeat([]byte{'x'}, 512-base)
+		r.Additional[0].Data = &Unknown{Bytes: bytes.Repeat([]byte{'x'}, 512-base)}
 		if n := len(wire(t, r)); n != 512 {
 			t.Errorf("test bug: reply is %d bytes, want 512", n)
 		}
@@ -376,7 +379,7 @@ func TestQueryTimeout(t *testing.T) {
 // of one deadline for the whole query.
 func TestQueryTimeoutDuringJunk(t *testing.T) {
 	server := startServer(t, func(t *testing.T, q Message, c net.Addr, send func([]byte) error) {
-		junk := response(q, []byte{192, 0, 2, 66})
+		junk := response(q, [4]byte{192, 0, 2, 66})
 		junk.ID++
 		for start := time.Now(); time.Since(start) < 2*time.Second; {
 			if send(wire(t, junk)) != nil {

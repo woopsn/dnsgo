@@ -22,6 +22,7 @@ import (
 func FuzzDecode(f *testing.F) {
 	// Valid messages, so the fuzzer starts from realistic structure.
 	f.Add(compressedResponse)
+	f.Add(compressedSOA)
 	f.Add(header(0x1234, 0x0100, 0, 0, 0, 0))
 	for _, msg := range []Message{
 		{
@@ -36,14 +37,16 @@ func FuzzDecode(f *testing.F) {
 			RecursionDesired: true,
 			Questions:        []Question{{Name: []string{"example", "com"}, Type: 1, Class: 1}},
 			Answers: []ResourceRecord{
-				{Name: []string{"example", "com"}, Type: 1, Class: 1, TTL: 300, Data: []byte{93, 184, 216, 34}},
+				{Name: []string{"example", "com"}, Type: 1, Class: 1, TTL: 300, Data: &A{Addr: [4]byte{93, 184, 216, 34}}},
 			},
 			Authorities: []ResourceRecord{
-				{Name: []string{"example", "com"}, Type: 2, Class: 1, TTL: 3600, Data: wireName("ns1", "example", "com")},
+				{Name: []string{"example", "com"}, Type: 2, Class: 1, TTL: 3600, Data: &NS{Target: []string{"ns1", "example", "com"}}},
 			},
 			Additional: []ResourceRecord{
-				{Name: []string{"ns1", "example", "com"}, Type: 1, Class: 1, TTL: 3600, Data: []byte{192, 0, 2, 1}},
-				{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: nil},
+				{Name: []string{"www", "example", "com"}, Type: 5, Class: 1, TTL: 60, Data: &CNAME{Target: []string{"example", "com"}}},
+				{Name: []string{"1", "2", "0", "192", "in-addr", "arpa"}, Type: 12, Class: 1, TTL: 60, Data: &PTR{Target: []string{"example", "com"}}},
+				{Name: []string{"ns1", "example", "com"}, Type: 1, Class: 1, TTL: 3600, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
+				{Name: nil, Type: 41, Class: 1232, TTL: 0, Data: &Unknown{}},
 			},
 		},
 	} {
