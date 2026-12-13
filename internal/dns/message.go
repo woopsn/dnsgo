@@ -59,13 +59,13 @@ type ResourceRecord struct {
 }
 
 const (
-	Type_A     uint16 = 1
-	Type_NS    uint16 = 2
-	Type_CNAME uint16 = 5
-	Type_SOA   uint16 = 6
-	Type_PTR   uint16 = 12
-	Type_MX    uint16 = 15
-	Type_TXT   uint16 = 16
+	TypeA     uint16 = 1
+	TypeNS    uint16 = 2
+	TypeCNAME uint16 = 5
+	TypeSOA   uint16 = 6
+	TypePTR   uint16 = 12
+	TypeMX    uint16 = 15
+	TypeTXT   uint16 = 16
 )
 
 type RData interface{ encode() ([]byte, error) }
@@ -359,7 +359,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 	}
 
 	switch rr.Type {
-	case Type_A:
+	case TypeA:
 		if length != 4 {
 			return fmt.Errorf("%w: invalid RDATA length", ErrData)
 		}
@@ -373,7 +373,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
-	case Type_CNAME: // 1035 3.3.1
+	case TypeCNAME: // 1035 3.3.1
 		name, l, err := decodeName(buf, off)
 		if err != nil {
 			return err
@@ -387,7 +387,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
-	case Type_NS: // 1035 3.3.11
+	case TypeNS: // 1035 3.3.11
 		name, l, err := decodeName(buf, off)
 		if err != nil {
 			return err
@@ -401,7 +401,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
-	case Type_PTR: // 1035 3.3.12
+	case TypePTR: // 1035 3.3.12
 		name, l, err := decodeName(buf, off)
 		if err != nil {
 			return err
@@ -415,7 +415,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
-	case Type_SOA: // 1035 3.3.13
+	case TypeSOA: // 1035 3.3.13
 		// TODO add bounds checks
 		mname, mnc, err := decodeName(buf, off)
 		if err != nil {

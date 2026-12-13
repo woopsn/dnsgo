@@ -11,13 +11,13 @@ import (
 func TypeSupport() map[string]uint16 {
 	qtypes := make(map[string]uint16)
 
-	qtypes["A"] = Type_A
-	// qtypes["NS"] = Type_NS
-	qtypes["CNAME"] = Type_CNAME
-	qtypes["SOA"] = Type_SOA
-	// qtypes["PTR"] = Type_PTR
-	// qtypes["MX"] = Type_MX
-	// qtypes["TXT"] = Type_TXT
+	qtypes["A"] = TypeA
+	// qtypes["NS"] = TypeNS
+	qtypes["CNAME"] = TypeCNAME
+	qtypes["SOA"] = TypeSOA
+	// qtypes["PTR"] = TypePTR
+	// qtypes["MX"] = TypeMX
+	// qtypes["TXT"] = TypeTXT
 
 	return qtypes
 }
@@ -115,8 +115,8 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s.\n",
 			strings.Join(rr.Name, "."), rr.TTL, "IN", "CNAME", strings.Join(rdata.Target, "."))
 	//
-	// case Type_NS: // 1035 3.3.11
-	// case Type_PTR: // 1035 3.3.12
+	// case TypeNS: // 1035 3.3.11
+	// case TypePTR: // 1035 3.3.12
 	//
 	case *SOA: // 1035 3.3.13
 		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s. %s. %d %d %d %d %d\n",
