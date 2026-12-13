@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"slices"
-	"strings"
 )
 
 // See RFC 1035 Section 4.1
@@ -652,20 +651,20 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 
 	switch rdata := rr.Data.(type) {
 	case *A:
-		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s\n",
-			strings.Join(rr.Name, "."), rr.TTL, "IN", "A", net.IP(rdata.Addr[:]).String())
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
+			PresentName(rr.Name), rr.TTL, "IN", "A", net.IP(rdata.Addr[:]).String())
 
 	case *CNAME:
-		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s.\n",
-			strings.Join(rr.Name, "."), rr.TTL, "IN", "CNAME", strings.Join(rdata.Target, "."))
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
+			PresentName(rr.Name), rr.TTL, "IN", "CNAME", PresentName(rdata.Target))
 	//
 	// case TypeNS: // 1035 3.3.11
 	// case TypePTR: // 1035 3.3.12
 	//
 	case *SOA: // 1035 3.3.13
-		fmt.Fprintf(w, "%s.\t%d\t%s\t%s\t%s. %s. %d %d %d %d %d\n",
-			strings.Join(rr.Name, "."), rr.TTL, "IN", "SOA",
-			strings.Join(rdata.MName, "."), strings.Join(rdata.RName, "."),
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s %s %d %d %d %d %d\n",
+			PresentName(rr.Name), rr.TTL, "IN", "SOA",
+			PresentName(rdata.MName), PresentName(rdata.RName),
 			rdata.Serial, rdata.Refresh, rdata.Retry, rdata.Expire, rdata.Minimum)
 
 	default:

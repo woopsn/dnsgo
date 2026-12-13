@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 
 	"dnsgo/internal/dns"
 )
@@ -42,7 +41,7 @@ func main() {
 	}
 
 	q := dns.Question{
-		Name:  strings.Split(strings.TrimSuffix(name, "."), "."),
+		Name:  dns.ParseName(name),
 		Type:  qtypeV,
 		Class: 1, // restrict queries to IN
 	}
