@@ -68,6 +68,7 @@ const (
 	TypePTR   uint16 = 12
 	TypeMX    uint16 = 15
 	TypeTXT   uint16 = 16
+	TypeAAAA  uint16 = 28
 )
 
 type RData interface{ encode() ([]byte, error) }
@@ -79,6 +80,7 @@ type SOA struct {
 	MName, RName                            Name
 	Serial, Refresh, Retry, Expire, Minimum uint32
 }
+type AAAA struct{ Addr [16]byte }
 type Unknown struct{ Bytes []byte }
 
 var ErrMessage = errors.New("dns: invalid message")
@@ -450,6 +452,17 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
+	case TypeAAAA:
+		if length != 16 {
+			return fmt.Errorf("%w (RDATA length)", ErrData)
+		}
+
+		a := AAAA{}
+		copy(a.Addr[:], buf[off:off+16])
+		rr.Data = &a
+
+		return nil
+
 	default:
 		rr.Data = &Unknown{Bytes: bytes.Clone(buf[off : off+length])}
 
@@ -564,6 +577,10 @@ func (s *SOA) encode() ([]byte, error) {
 	return buf, nil
 }
 
+func (a *AAAA) encode() ([]byte, error) {
+	return a.Addr[:], nil
+}
+
 func (u *Unknown) encode() ([]byte, error) {
 	return u.Bytes, nil
 }
@@ -670,6 +687,10 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 			PresentName(rr.Name), rr.TTL, "IN", "SOA",
 			PresentName(rdata.MName), PresentName(rdata.RName),
 			rdata.Serial, rdata.Refresh, rdata.Retry, rdata.Expire, rdata.Minimum)
+
+	case *AAAA:
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
+			PresentName(rr.Name), rr.TTL, "IN", "AAAA", net.IP(rdata.Addr[:]).String())
 
 	default:
 		fmt.Fprintf(w, "; unsupported TYPE %d\n", rr.Type)
