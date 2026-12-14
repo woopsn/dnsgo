@@ -5,8 +5,10 @@ import (
 	"strings"
 )
 
+type Name []string
+
 // PresentName writes a name in presentation format (RFC 1035 §5.1).
-func PresentName(name []string) string {
+func PresentName(name Name) string {
 	if len(name) == 0 {
 		return "."
 	}
@@ -31,7 +33,7 @@ func PresentName(name []string) string {
 }
 
 // ParseName reads a name in presentation format.
-func ParseName(str string) ([]string, error) {
+func ParseName(str string) (Name, error) {
 	if str == "." {
 		return nil, nil
 	}

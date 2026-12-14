@@ -47,13 +47,13 @@ type Message struct {
 }
 
 type Question struct {
-	Name  []string
+	Name  Name
 	Type  uint16
 	Class uint16
 }
 
 type ResourceRecord struct {
-	Name  []string
+	Name  Name
 	Type  uint16
 	Class uint16
 	TTL   uint32
@@ -72,11 +72,11 @@ const (
 
 type RData interface{ encode() ([]byte, error) }
 type A struct{ Addr [4]byte }
-type CNAME struct{ Target []string }
-type NS struct{ Target []string }
-type PTR struct{ Target []string }
+type CNAME struct{ Target Name }
+type NS struct{ Target Name }
+type PTR struct{ Target Name }
 type SOA struct {
-	MName, RName                            []string
+	MName, RName                            Name
 	Serial, Refresh, Retry, Expire, Minimum uint32
 }
 type Unknown struct{ Bytes []byte }
@@ -262,12 +262,12 @@ func Decode(buf []byte) (Message, error) {
 	return message, nil
 }
 
-func decodeName(buf []byte, off int) ([]string, int, error) {
+func decodeName(buf []byte, off int) (Name, int, error) {
 	if off >= len(buf) {
 		return nil, 0, fmt.Errorf("%w (ends before data)", ErrName)
 	}
 
-	var name []string
+	var name Name
 
 	pos := off
 
@@ -305,7 +305,7 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 	return nil, 0, fmt.Errorf("%w", ErrName)
 }
 
-func checkNameLength(name []string, off int) ([]string, int, error) {
+func checkNameLength(name Name, off int) (Name, int, error) {
 	length := 1
 	for _, l := range name {
 		if len(l) == 0 {
@@ -453,7 +453,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 	}
 }
 
-func appendName(buf []byte, name []string) ([]byte, error) {
+func appendName(buf []byte, name Name) ([]byte, error) {
 	if _, _, err := checkNameLength(name, 0); err != nil {
 		return nil, err
 	}
