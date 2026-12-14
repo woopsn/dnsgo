@@ -125,22 +125,22 @@ func (m Message) Encode() ([]byte, error) {
 	buf = binary.BigEndian.AppendUint16(buf, flags)
 
 	if len(m.Questions) >= 64*1024 {
-		return nil, fmt.Errorf("%w: too many questions", ErrMessage)
+		return nil, fmt.Errorf("%w (too many questions)", ErrMessage)
 	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Questions)))
 
 	if len(m.Answers) >= 64*1024 {
-		return nil, fmt.Errorf("%w: too many answers", ErrMessage)
+		return nil, fmt.Errorf("%w (too many answers)", ErrMessage)
 	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Answers)))
 
 	if len(m.Authorities) >= 64*1024 {
-		return nil, fmt.Errorf("%w: too many authorities", ErrMessage)
+		return nil, fmt.Errorf("%w (too many authorities)", ErrMessage)
 	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Authorities)))
 
 	if len(m.Additional) >= 64*1024 {
-		return nil, fmt.Errorf("%w: too many additional records", ErrMessage)
+		return nil, fmt.Errorf("%w (too many additional records)", ErrMessage)
 	}
 	buf = binary.BigEndian.AppendUint16(buf, uint16(len(m.Additional)))
 
@@ -280,7 +280,7 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 			pos += 1
 
 			if offset >= off {
-				return nil, 0, fmt.Errorf("%w: invalid pointer", ErrLabel)
+				return nil, 0, fmt.Errorf("%w (bad pointer)", ErrLabel)
 			}
 
 			ref, _, err := decodeName(buf, offset)
@@ -291,14 +291,14 @@ func decodeName(buf []byte, off int) ([]string, int, error) {
 			name = slices.Concat(name, ref)
 			return checkNameLength(name, pos-off)
 		} else if length&0xC0 != 0 {
-			return nil, 0, fmt.Errorf("%w: invalid length octet", ErrLabel)
+			return nil, 0, fmt.Errorf("%w (length octet)", ErrLabel)
 		} else if length == 0 {
 			return checkNameLength(name, pos-off)
 		} else if pos+length <= len(buf) {
 			name = append(name, string(buf[pos:pos+length]))
 			pos += length
 		} else {
-			return nil, 0, fmt.Errorf("%w: length exceeds message", ErrName)
+			return nil, 0, fmt.Errorf("%w (length exceeds message)", ErrName)
 		}
 	}
 
@@ -309,18 +309,18 @@ func checkNameLength(name []string, off int) ([]string, int, error) {
 	length := 1
 	for _, l := range name {
 		if len(l) == 0 {
-			return nil, 0, fmt.Errorf("%w: invalid root", ErrLabel)
+			return nil, 0, fmt.Errorf("%w (invalid root)", ErrLabel)
 		}
 
 		if len(l) > 63 {
-			return nil, 0, fmt.Errorf("%w: too long", ErrLabel)
+			return nil, 0, fmt.Errorf("%w (too long)", ErrLabel)
 		}
 
 		length += 1 + len(l)
 	}
 
 	if length > 255 {
-		return nil, 0, fmt.Errorf("%w: too long", ErrName)
+		return nil, 0, fmt.Errorf("%w (too long)", ErrName)
 	}
 
 	return name, off, nil
@@ -363,7 +363,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 	switch rr.Type {
 	case TypeA:
 		if length != 4 {
-			return fmt.Errorf("%w: invalid RDATA length", ErrData)
+			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
 
 		a := A{}
@@ -382,7 +382,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 		}
 
 		if length != l {
-			return fmt.Errorf("%w: invalid RDATA length", ErrData)
+			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
 
 		rr.Data = &CNAME{Target: name}
@@ -396,7 +396,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 		}
 
 		if length != l {
-			return fmt.Errorf("%w: invalid RDATA length", ErrData)
+			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
 
 		rr.Data = &NS{Target: name}
@@ -410,7 +410,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 		}
 
 		if length != l {
-			return fmt.Errorf("%w: invalid RDATA length", ErrData)
+			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
 
 		rr.Data = &PTR{Target: name}
@@ -430,7 +430,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 		}
 
 		if length != mnc+rnc+20 {
-			return fmt.Errorf("%w: invalid RDATA length", ErrData)
+			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
 
 		off += mnc + rnc

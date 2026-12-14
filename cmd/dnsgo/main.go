@@ -31,7 +31,10 @@ func main() {
 		os.Exit(2)
 	}
 
-	name := flag.Arg(0)
+	name, err := dns.ParseName(flag.Arg(0))
+	if err != nil {
+		log.Fatalf("fatal error: %v", err)
+	}
 
 	qtypes := dns.TypeSupport()
 	qtypeV, supported := qtypes[*qtype]
@@ -41,7 +44,7 @@ func main() {
 	}
 
 	q := dns.Question{
-		Name:  dns.ParseName(name),
+		Name:  name,
 		Type:  qtypeV,
 		Class: 1, // restrict queries to IN
 	}
