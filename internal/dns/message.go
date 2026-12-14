@@ -328,7 +328,11 @@ func checkNameLength(name Name, off int) (Name, int, error) {
 
 func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 	rr := ResourceRecord{}
-	name, bc, _ := decodeName(buf, off)
+	name, bc, err := decodeName(buf, off)
+	if err != nil {
+		return rr, 0, err
+	}
+
 	rr.Name = name
 
 	if len(buf) < off+bc+10 {
@@ -346,7 +350,7 @@ func decodeRR(buf []byte, off int) (ResourceRecord, int, error) {
 		return rr, 0, fmt.Errorf("%w (ends without data)", ErrResource)
 	}
 
-	err := decodeRData(&rr, buf[:off+bc+length], off+bc, length)
+	err = decodeRData(&rr, buf[:off+bc+length], off+bc, length)
 	if err != nil {
 		return ResourceRecord{}, 0, err
 	}
