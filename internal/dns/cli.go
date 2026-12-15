@@ -5,7 +5,7 @@ func TypeSupport() map[string]uint16 {
 	qtypes := make(map[string]uint16)
 
 	qtypes["A"] = TypeA
-	// qtypes["NS"] = TypeNS
+	qtypes["NS"] = TypeNS
 	qtypes["CNAME"] = TypeCNAME
 	qtypes["SOA"] = TypeSOA
 	qtypes["PTR"] = TypePTR

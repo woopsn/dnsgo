@@ -719,12 +719,14 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%d %s\n",
 			PresentName(rr.Name), rr.TTL, "IN", "MX", rdata.Preference, PresentName(rdata.Exchange))
 
-		// case TypeNS: // 1035 3.3.11
+	case *NS: // 1035 3.3.11
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
+			PresentName(rr.Name), rr.TTL, "IN", "NS", PresentName(rdata.Target))
+
 	case *PTR: // 1035 3.3.12
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
 			PresentName(rr.Name), rr.TTL, "IN", "PTR", PresentName(rdata.Target))
 
-	//
 	case *SOA: // 1035 3.3.13
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s %s %d %d %d %d %d\n",
 			PresentName(rr.Name), rr.TTL, "IN", "SOA",
