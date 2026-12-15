@@ -462,6 +462,12 @@ func TestEncodeRData(t *testing.T) {
 		want []byte
 	}{
 		{"A", 1, &A{Addr: [4]byte{192, 0, 2, 1}}, []byte{192, 0, 2, 1}},
+		{"AAAA", 28, &AAAA{Addr: doc6}, doc6[:]},
+		{"MX", 15, &MX{Preference: 10, Exchange: []string{"mail", "example", "com"}},
+			concat([]byte{0, 10}, wireName("mail", "example", "com"))},
+		{"MX preference is big-endian", 15, &MX{Preference: 0x1234, Exchange: []string{"mail"}},
+			concat([]byte{0x12, 0x34}, wireName("mail"))},
+		{"null MX", 15, &MX{}, []byte{0, 0, 0}},
 		{"CNAME", 5, &CNAME{Target: []string{"www", "example", "com"}}, wireName("www", "example", "com")},
 		{"CNAME to the root", 5, &CNAME{Target: nil}, []byte{0}},
 		{"NS", 2, &NS{Target: []string{"ns1", "example", "com"}}, wireName("ns1", "example", "com")},
@@ -538,6 +544,8 @@ func TestEncodeRDataNameValidation(t *testing.T) {
 		{"SOA MNAME with an empty label", 6, &SOA{MName: emptyLabel, RName: good}, ErrLabel},
 		{"SOA RNAME with an empty label", 6, &SOA{MName: good, RName: emptyLabel}, ErrLabel},
 		{"SOA RNAME of 256 octets", 6, &SOA{MName: good, RName: longName}, ErrName},
+		{"MX with an empty label", 15, &MX{Preference: 10, Exchange: emptyLabel}, ErrLabel},
+		{"MX of 256 octets", 15, &MX{Preference: 10, Exchange: longName}, ErrName},
 	}
 
 	sections := []struct {

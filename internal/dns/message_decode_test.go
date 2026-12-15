@@ -171,6 +171,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 			Answers: []ResourceRecord{
 				{Name: exampleCom, Type: 1, Class: 1, TTL: 1, Data: &A{Addr: [4]byte{192, 0, 2, 1}}},
 				{Name: exampleCom, Type: 1, Class: 1, TTL: 2, Data: &A{Addr: [4]byte{192, 0, 2, 2}}},
+				{Name: exampleCom, Type: 15, Class: 1, TTL: 7, Data: &MX{Preference: 10, Exchange: ns1}},
 			},
 			Authorities: []ResourceRecord{
 				{Name: exampleCom, Type: 2, Class: 1, TTL: 3, Data: &NS{Target: ns1}},
@@ -178,7 +179,7 @@ func TestDecodeRoundTrip(t *testing.T) {
 			},
 			Additional: []ResourceRecord{
 				{Name: ns1, Type: 1, Class: 1, TTL: 5, Data: &A{Addr: [4]byte{192, 0, 2, 3}}},
-				{Name: ns1, Type: 28, Class: 1, TTL: 6, Data: &Unknown{Bytes: make([]byte, 16)}}, // AAAA: not parsed yet
+				{Name: ns1, Type: 28, Class: 1, TTL: 6, Data: &AAAA{Addr: doc6}},
 			},
 		}},
 		{"empty RDATA", Message{
@@ -437,6 +438,38 @@ func TestDecodeRData(t *testing.T) {
 		{name: "A of 5 bytes", typ: 1, class: 1, rdata: []byte{192, 0, 2, 1, 0}},
 		{name: "A of 0 bytes", typ: 1, class: 1, rdata: nil},
 		{name: "A in class CH", typ: 1, class: 3, rdata: []byte{1, 2, 3}, want: &Unknown{Bytes: []byte{1, 2, 3}}},
+
+		{name: "MX uncompressed", typ: 15, class: 1, rdata: concat([]byte{0, 10}, wireName("mail", "example", "net")),
+			want: &MX{Preference: 10, Exchange: []string{"mail", "example", "net"}}},
+		{name: "MX that is only a pointer", typ: 15, class: 1, rdata: concat([]byte{0, 5}, ptr),
+			want: &MX{Preference: 5, Exchange: exampleCom}},
+		{name: "MX label then pointer", typ: 15, class: 1, rdata: concat([]byte{0, 20, 4, 'm', 'a', 'i', 'l'}, ptr),
+			want: &MX{Preference: 20, Exchange: []string{"mail", "example", "com"}}},
+		// RFC 7505: preference 0 and the root mean "accepts no mail".
+		{name: "null MX", typ: 15, class: 1, rdata: []byte{0, 0, 0}, want: &MX{Preference: 0, Exchange: nil}},
+		{name: "MX preference is big-endian", typ: 15, class: 1, rdata: concat([]byte{0x12, 0x34}, ptr),
+			want: &MX{Preference: 0x1234, Exchange: exampleCom}},
+		{name: "MX largest preference", typ: 15, class: 1, rdata: concat([]byte{0xff, 0xff}, ptr),
+			want: &MX{Preference: 0xffff, Exchange: exampleCom}},
+		{name: "MX of 0 bytes", typ: 15, class: 1, rdata: nil},
+		{name: "MX of 1 byte", typ: 15, class: 1, rdata: []byte{0}},
+		{name: "MX of only a preference", typ: 15, class: 1, rdata: []byte{0, 10}},
+		{name: "MX with a byte after the name", typ: 15, class: 1, rdata: concat([]byte{0, 10}, ptr, []byte{0})},
+		{
+			// As with CNAME: the name has to end inside RDLENGTH.
+			name: "MX that runs past RDLENGTH", typ: 15, class: 1,
+			rdata: []byte{0, 10, 3, 'w', 'w', 'w'}, trailing: []byte{0},
+		},
+		{name: "MX pointer to itself", typ: 15, class: 1, rdata: []byte{0, 10, 0xc0, 43}},
+		{name: "MX in class CH", typ: 15, class: 3, rdata: concat([]byte{0, 10}, ptr),
+			want: &Unknown{Bytes: concat([]byte{0, 10}, ptr)}},
+
+		{name: "AAAA", typ: 28, class: 1, rdata: doc6[:], want: &AAAA{Addr: doc6}},
+		{name: "AAAA of 15 bytes", typ: 28, class: 1, rdata: doc6[:15]},
+		{name: "AAAA of 17 bytes", typ: 28, class: 1, rdata: concat(doc6[:], []byte{0})},
+		{name: "AAAA of 4 bytes", typ: 28, class: 1, rdata: []byte{192, 0, 2, 1}},
+		{name: "AAAA of 0 bytes", typ: 28, class: 1, rdata: nil},
+		{name: "AAAA in class CH", typ: 28, class: 3, rdata: []byte{1, 2, 3}, want: &Unknown{Bytes: []byte{1, 2, 3}}},
 
 		{name: "CNAME uncompressed", typ: 5, class: 1, rdata: wireName("www", "example", "net"),
 			want: &CNAME{Target: []string{"www", "example", "net"}}},
@@ -841,6 +874,8 @@ func normalizeRData(d RData) RData {
 		return &NS{Target: normalizeName(d.Target)}
 	case *PTR:
 		return &PTR{Target: normalizeName(d.Target)}
+	case *MX:
+		return &MX{Preference: d.Preference, Exchange: normalizeName(d.Exchange)}
 	case *SOA:
 		c := *d
 		c.MName = normalizeName(d.MName)
@@ -886,12 +921,16 @@ func formatRData(d RData) string {
 		return "nil"
 	case *A:
 		return fmt.Sprintf("A{%d.%d.%d.%d}", d.Addr[0], d.Addr[1], d.Addr[2], d.Addr[3])
+	case *AAAA:
+		return "AAAA{" + hex.EncodeToString(d.Addr[:]) + "}"
 	case *CNAME:
 		return "CNAME{" + formatName(d.Target) + "}"
 	case *NS:
 		return "NS{" + formatName(d.Target) + "}"
 	case *PTR:
 		return "PTR{" + formatName(d.Target) + "}"
+	case *MX:
+		return fmt.Sprintf("MX{%d %s}", d.Preference, formatName(d.Exchange))
 	case *SOA:
 		return fmt.Sprintf("SOA{%s %s %d %d %d %d %d}", formatName(d.MName), formatName(d.RName),
 			d.Serial, d.Refresh, d.Retry, d.Expire, d.Minimum)
@@ -904,6 +943,9 @@ func formatRData(d RData) string {
 	}
 	return fmt.Sprintf("%T%+v", d, d)
 }
+
+// doc6 is 2001:db8::1, from the IPv6 documentation prefix (RFC 3849).
+var doc6 = [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}
 
 func formatName(name []string) string {
 	if len(name) == 0 {
