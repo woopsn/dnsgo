@@ -80,6 +80,10 @@ type SOA struct {
 	MName, RName                            Name
 	Serial, Refresh, Retry, Expire, Minimum uint32
 }
+type MX struct {
+	Preference uint16
+	Exchange   Name
+}
 type AAAA struct{ Addr [16]byte }
 type Unknown struct{ Bytes []byte }
 
@@ -395,6 +399,26 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
+	case TypeMX: // 1035 3.3.9
+		if length < 3 {
+			return fmt.Errorf("%w (RDATA length)", ErrData)
+		}
+
+		pref := binary.BigEndian.Uint16(buf[off : off+2])
+		name, l, err := decodeName(buf, off+2)
+		if err != nil {
+			return err
+		}
+
+		if 2+l != length {
+			return fmt.Errorf("%w (RDATA length)", ErrData)
+		}
+
+		mx := MX{Preference: pref, Exchange: name}
+		rr.Data = &mx
+
+		return nil
+
 	case TypeNS: // 1035 3.3.11
 		name, l, err := decodeName(buf, off)
 		if err != nil {
@@ -452,7 +476,7 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
-	case TypeAAAA:
+	case TypeAAAA: // RFC 3596 2.2
 		if length != 16 {
 			return fmt.Errorf("%w (RDATA length)", ErrData)
 		}
@@ -577,6 +601,18 @@ func (s *SOA) encode() ([]byte, error) {
 	return buf, nil
 }
 
+func (m *MX) encode() ([]byte, error) {
+	var buf []byte
+
+	buf = binary.BigEndian.AppendUint16(buf, m.Preference)
+	buf, err := appendName(buf, m.Exchange)
+	if err != nil {
+		return nil, err
+	}
+
+	return buf, nil
+}
+
 func (a *AAAA) encode() ([]byte, error) {
 	return a.Addr[:], nil
 }
@@ -678,6 +714,11 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 	case *CNAME:
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
 			PresentName(rr.Name), rr.TTL, "IN", "CNAME", PresentName(rdata.Target))
+
+	case *MX: // 1035 3.3.9
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%d %s\n",
+			PresentName(rr.Name), rr.TTL, "IN", "MX", rdata.Preference, PresentName(rdata.Exchange))
+
 	//
 	// case TypeNS: // 1035 3.3.11
 	// case TypePTR: // 1035 3.3.12
