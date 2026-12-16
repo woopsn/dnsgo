@@ -10,7 +10,7 @@ func TypeSupport() map[string]uint16 {
 	qtypes["SOA"] = TypeSOA
 	qtypes["PTR"] = TypePTR
 	qtypes["MX"] = TypeMX
-	// qtypes["TXT"] = TypeTXT
+	qtypes["TXT"] = TypeTXT
 	qtypes["AAAA"] = TypeAAAA
 
 	return qtypes

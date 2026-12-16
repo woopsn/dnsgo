@@ -84,6 +84,9 @@ type MX struct {
 	Preference uint16
 	Exchange   Name
 }
+type TXT struct {
+	Data []string
+}
 type AAAA struct{ Addr [16]byte }
 type Unknown struct{ Bytes []byte }
 
@@ -476,6 +479,26 @@ func decodeRData(rr *ResourceRecord, buf []byte, off int, length int) error {
 
 		return nil
 
+	case TypeTXT: // 1035 3.3.13
+		if length < 1 {
+			return fmt.Errorf("%w (RDATA length)", ErrData)
+		}
+
+		txt := TXT{}
+
+		var l int
+		for ; off < len(buf); off += 1 + l {
+			l = int(buf[off])
+			if len(buf) < off+1+l {
+				return fmt.Errorf("%w (incomplete RDATA)", ErrData)
+			}
+
+			txt.Data = append(txt.Data, string(buf[off+1:off+1+l]))
+		}
+		rr.Data = &txt
+
+		return nil
+
 	case TypeAAAA: // RFC 3596 2.2
 		if length != 16 {
 			return fmt.Errorf("%w (RDATA length)", ErrData)
@@ -617,6 +640,21 @@ func (a *AAAA) encode() ([]byte, error) {
 	return a.Addr[:], nil
 }
 
+func (a *TXT) encode() ([]byte, error) {
+	var buf []byte
+
+	for _, s := range a.Data {
+		if len(s) >= 256 {
+			return nil, fmt.Errorf("%w (string too long)", ErrData)
+		}
+
+		buf = append(buf, byte(len(s)))
+		buf = append(buf, s[:]...)
+	}
+
+	return buf, nil
+}
+
 func (u *Unknown) encode() ([]byte, error) {
 	return u.Bytes, nil
 }
@@ -733,7 +771,20 @@ func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
 			PresentName(rdata.MName), PresentName(rdata.RName),
 			rdata.Serial, rdata.Refresh, rdata.Retry, rdata.Expire, rdata.Minimum)
 
-	case *AAAA:
+	case *TXT: // 1035 3.3.14
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t",
+			PresentName(rr.Name), rr.TTL, "IN", "TXT")
+
+		for i, s := range rdata.Data {
+			if i == 0 {
+				fmt.Fprintf(w, `"%s"`, PresentTXT(s))
+			} else {
+				fmt.Fprintf(w, ` "%s"`, PresentTXT(s))
+			}
+		}
+		fmt.Fprintf(w, "\n")
+
+	case *AAAA: // RFC 3596 2.2
 		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\n",
 			PresentName(rr.Name), rr.TTL, "IN", "AAAA", net.IP(rdata.Addr[:]).String())
 
