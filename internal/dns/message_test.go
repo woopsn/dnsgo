@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -468,6 +469,13 @@ func TestEncodeRData(t *testing.T) {
 		{"MX preference is big-endian", 15, &MX{Preference: 0x1234, Exchange: []string{"mail"}},
 			concat([]byte{0x12, 0x34}, wireName("mail"))},
 		{"null MX", 15, &MX{}, []byte{0, 0, 0}},
+		{"TXT", 16, &TXT{Data: []string{"v=spf1 -all"}}, []byte("\x0bv=spf1 -all")},
+		{"TXT of two strings", 16, &TXT{Data: []string{"abc", "def"}}, []byte("\x03abc\x03def")},
+		{"TXT of an empty string", 16, &TXT{Data: []string{""}}, []byte{0}},
+		{"TXT with empty strings around one", 16, &TXT{Data: []string{"", "a", ""}}, []byte{0, 1, 'a', 0}},
+		{"TXT of a 255-byte string", 16, &TXT{Data: []string{strings.Repeat("x", 255)}},
+			concat([]byte{255}, []byte(strings.Repeat("x", 255)))},
+		{"TXT bytes that aren't UTF-8", 16, &TXT{Data: []string{"\xff\x00"}}, []byte{2, 0xff, 0x00}},
 		{"CNAME", 5, &CNAME{Target: []string{"www", "example", "com"}}, wireName("www", "example", "com")},
 		{"CNAME to the root", 5, &CNAME{Target: nil}, []byte{0}},
 		{"NS", 2, &NS{Target: []string{"ns1", "example", "com"}}, wireName("ns1", "example", "com")},
@@ -524,6 +532,46 @@ func TestEncodeRData(t *testing.T) {
 
 // Names inside RDATA follow the same rules as owner names, and Encode
 // rejects a record whose RDATA holds a bad one, in any section.
+// Encode refuses a TXT record it couldn't write, or that Decode would
+// refuse: no strings at all, a string over 255 bytes (its length must fit
+// in one byte), or more RDATA than RDLENGTH can count.
+func TestEncodeTXTValidation(t *testing.T) {
+	full := strings.Repeat("x", 255)
+	tests := []struct {
+		name string
+		data *TXT
+	}{
+		{"nil Data", &TXT{}},
+		{"empty Data", &TXT{Data: []string{}}},
+		{"256-byte string", &TXT{Data: []string{strings.Repeat("x", 256)}}},
+		{"256-byte string after a good one", &TXT{Data: []string{"ok", strings.Repeat("x", 256)}}},
+		{"far too long string", &TXT{Data: []string{strings.Repeat("x", 1000)}}},
+		// 257 strings of 1+255 bytes is 65792 bytes of RDATA.
+		{"RDATA over 65535 bytes", &TXT{Data: slices.Repeat([]string{full}, 257)}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := Message{Answers: []ResourceRecord{{Name: []string{"example", "com"}, Type: 16, Class: 1, Data: tt.data}}}
+			buf, err := msg.Encode()
+			if !errors.Is(err, ErrData) {
+				t.Errorf("Encode() error = %v, want %v", err, ErrData)
+			}
+			if buf != nil {
+				t.Errorf("Encode() returned %d bytes along with error %v, want nil", len(buf), err)
+			}
+		})
+	}
+
+	// The largest TXT that fits: 256 full strings would be 65536 bytes,
+	// so 255 full strings and one of 254 bytes is exactly 65535.
+	largest := &TXT{Data: append(slices.Repeat([]string{full}, 255), full[:254])}
+	msg := Message{Answers: []ResourceRecord{{Name: []string{"example", "com"}, Type: 16, Class: 1, Data: largest}}}
+	if _, err := msg.Encode(); err != nil {
+		t.Errorf("Encode() of a TXT with 65535 bytes of RDATA: error %v", err)
+	}
+}
+
 func TestEncodeRDataNameValidation(t *testing.T) {
 	emptyLabel := []string{"example", "", "com"}
 	longLabel := []string{label(64), "com"}

@@ -464,6 +464,39 @@ func TestDecodeRData(t *testing.T) {
 		{name: "MX in class CH", typ: 15, class: 3, rdata: concat([]byte{0, 10}, ptr),
 			want: &Unknown{Bytes: concat([]byte{0, 10}, ptr)}},
 
+		// TXT RDATA is one or more character-strings, each a length byte
+		// and that many bytes (RFC 1035 3.3, 3.3.14). Decode keeps the
+		// strings apart: SPF and DKIM join them, DNS-SD doesn't.
+		{name: "TXT", typ: 16, class: 1, rdata: []byte("\x0bv=spf1 -all"),
+			want: &TXT{Data: []string{"v=spf1 -all"}}},
+		{name: "TXT of two strings", typ: 16, class: 1, rdata: []byte("\x03abc\x03def"),
+			want: &TXT{Data: []string{"abc", "def"}}},
+		{name: "TXT of an empty string", typ: 16, class: 1, rdata: []byte{0},
+			want: &TXT{Data: []string{""}}},
+		{name: "TXT with empty strings around one", typ: 16, class: 1, rdata: []byte{0, 1, 'a', 0},
+			want: &TXT{Data: []string{"", "a", ""}}},
+		{name: "TXT of a 255-byte string", typ: 16, class: 1, rdata: concat([]byte{255}, []byte(strings.Repeat("x", 255))),
+			want: &TXT{Data: []string{strings.Repeat("x", 255)}}},
+		{name: "TXT of 3 full strings", typ: 16, class: 1,
+			rdata: bytes.Repeat(concat([]byte{255}, []byte(strings.Repeat("x", 255))), 3),
+			want:  &TXT{Data: []string{strings.Repeat("x", 255), strings.Repeat("x", 255), strings.Repeat("x", 255)}}},
+		// The strings are bytes, not text.
+		{name: "TXT bytes that aren't UTF-8", typ: 16, class: 1, rdata: []byte{4, 0xff, 0x00, '"', '\\'},
+			want: &TXT{Data: []string{"\xff\x00\"\\"}}},
+		// RFC 3597 4: no compression in TXT, so 0xc0 0x0c is two bytes of text.
+		{name: "TXT with pointer bytes as text", typ: 16, class: 1, rdata: concat([]byte{2}, ptr),
+			want: &TXT{Data: []string{"\xc0\x0c"}}},
+		// "One or more" strings, so empty RDATA isn't a TXT record.
+		{name: "TXT with RDLENGTH 0", typ: 16, class: 1, rdata: nil},
+		// The trailing bytes after the record would complete the string,
+		// for a decoder that reads past RDLENGTH.
+		{name: "TXT string runs past RDLENGTH", typ: 16, class: 1, rdata: []byte{3, 'a', 'b'}, trailing: []byte{'c'}},
+		{name: "TXT second string runs past RDLENGTH", typ: 16, class: 1, rdata: []byte{1, 'a', 3, 'b', 'c'}, trailing: []byte{'d'}},
+		{name: "TXT ends in a length byte", typ: 16, class: 1, rdata: []byte{1, 'a', 1}, trailing: []byte{'z'}},
+		// version.bind and friends: CH TXT, kept as bytes.
+		{name: "TXT in class CH", typ: 16, class: 3, rdata: []byte("\x069.18.1"),
+			want: &Unknown{Bytes: []byte("\x069.18.1")}},
+
 		{name: "AAAA", typ: 28, class: 1, rdata: doc6[:], want: &AAAA{Addr: doc6}},
 		{name: "AAAA of 15 bytes", typ: 28, class: 1, rdata: doc6[:15]},
 		{name: "AAAA of 17 bytes", typ: 28, class: 1, rdata: concat(doc6[:], []byte{0})},
@@ -558,6 +591,32 @@ func TestDecodeRData(t *testing.T) {
 }
 
 // SOA RDATA is two names and exactly 20 bytes of numbers.
+// A TXT record is a list of strings that ends where RDLENGTH says, not
+// where the message ends: the strings of a TXT followed by another record
+// stop at the TXT's RDLENGTH.
+func TestDecodeTXTThenRecord(t *testing.T) {
+	input := concat(
+		header(0, 0x8000, 1, 2, 0, 0),
+		wireName("example", "com"), []byte{0x00, 0x10, 0x00, 0x01},
+		oneRR(16, 1, []byte("\x03abc\x03def")),
+		oneRR(1, 1, []byte{192, 0, 2, 1}),
+	)
+
+	msg, err := decode(t, input)
+	if err != nil {
+		t.Fatalf("Decode() returned error: %v\ninput:\n%s", err, hex.Dump(input))
+	}
+	want := []RData{&TXT{Data: []string{"abc", "def"}}, &A{Addr: [4]byte{192, 0, 2, 1}}}
+	if len(msg.Answers) != len(want) {
+		t.Fatalf("decoded %d answers, want %d:\n%s", len(msg.Answers), len(want), formatMessage(msg))
+	}
+	for i, w := range want {
+		if got := msg.Answers[i].Data; !reflect.DeepEqual(normalizeRData(got), normalizeRData(w)) {
+			t.Errorf("answer %d: Data = %s, want %s", i, formatRData(got), formatRData(w))
+		}
+	}
+}
+
 func TestDecodeSOALength(t *testing.T) {
 	names := concat([]byte{3, 'n', 's', '1', 0xc0, 0x0c}, []byte{0xc0, 0x0c})
 	numbers := bytes.Repeat([]byte{0x01}, 20)
@@ -931,6 +990,12 @@ func formatRData(d RData) string {
 		return "PTR{" + formatName(d.Target) + "}"
 	case *MX:
 		return fmt.Sprintf("MX{%d %s}", d.Preference, formatName(d.Exchange))
+	case *TXT:
+		s := fmt.Sprintf("%q", d.Data)
+		if len(s) > 80 {
+			s = fmt.Sprintf("%s... (%d strings)", s[:80], len(d.Data))
+		}
+		return "TXT{" + s + "}"
 	case *SOA:
 		return fmt.Sprintf("SOA{%s %s %d %d %d %d %d}", formatName(d.MName), formatName(d.RName),
 			d.Serial, d.Refresh, d.Retry, d.Expire, d.Minimum)

@@ -40,6 +40,26 @@ func TestPresentRR(t *testing.T) {
 		{"null MX", ResourceRecord{Name: exampleCom, Type: 15, Class: 1, TTL: 300,
 			Data: &MX{}},
 			"example.com.\t300\tIN\tMX\t0 .\n"},
+		// Each string is quoted, and strings are separated by spaces.
+		// Inside the quotes only " and \ are escaped; dots, spaces and
+		// zone-file specials like ; stay as they are. Bytes outside
+		// printable ASCII are \DDD, as in names.
+		{"TXT", txtRR("v=spf1 -all"),
+			"example.com.\t300\tIN\tTXT\t\"v=spf1 -all\"\n"},
+		{"TXT with specials that need no escape in quotes", txtRR("v=DMARC1; p=none; rua=mailto:a@example.com (x) $"),
+			"example.com.\t300\tIN\tTXT\t\"v=DMARC1; p=none; rua=mailto:a@example.com (x) $\"\n"},
+		{"TXT of two strings", txtRR("abc", "def"),
+			"example.com.\t300\tIN\tTXT\t\"abc\" \"def\"\n"},
+		{"TXT of an empty string", txtRR(""),
+			"example.com.\t300\tIN\tTXT\t\"\"\n"},
+		{"TXT with empty strings around one", txtRR("", "a", ""),
+			"example.com.\t300\tIN\tTXT\t\"\" \"a\" \"\"\n"},
+		{"TXT quote and backslash", txtRR(`say "hi" \o/`),
+			"example.com.\t300\tIN\tTXT\t\"say \\\"hi\\\" \\\\o/\"\n"},
+		{"TXT bytes outside printable ASCII", txtRR("\x00\t\x1f\x7f\xff"),
+			"example.com.\t300\tIN\tTXT\t\"\\000\\009\\031\\127\\255\"\n"},
+		{"TXT UTF-8", txtRR("caf\xc3\xa9"),
+			"example.com.\t300\tIN\tTXT\t\"caf\\195\\169\"\n"},
 		{"SOA", ResourceRecord{Name: exampleCom, Type: 6, Class: 1, TTL: 3600,
 			Data: &SOA{
 				MName: []string{"ns1", "example", "com"}, RName: []string{"hostmaster", "example", "com"},
@@ -59,6 +79,11 @@ func TestPresentRR(t *testing.T) {
 			}
 		})
 	}
+}
+
+// txtRR returns example.com. 300 IN TXT with the given strings.
+func txtRR(strs ...string) ResourceRecord {
+	return ResourceRecord{Name: []string{"example", "com"}, Type: 16, Class: 1, TTL: 300, Data: &TXT{Data: strs}}
 }
 
 // Two records in a row stay on separate lines.
