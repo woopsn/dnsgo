@@ -12,7 +12,7 @@ import (
 	"log"
 	"os"
 
-	"dnsgo/internal/dns"
+	"github.com/woopsn/dnsgo/internal/dns"
 )
 
 func main() {
