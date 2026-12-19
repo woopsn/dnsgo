@@ -1,17 +1,16 @@
 package dns
 
-// Return a map of supported QTYPE names/values
+// TypeSupport returns the record types this package can query and decode,
+// e.g. "A", "MX", etc.
 func TypeSupport() map[string]uint16 {
-	qtypes := make(map[string]uint16)
-
-	qtypes["A"] = TypeA
-	qtypes["NS"] = TypeNS
-	qtypes["CNAME"] = TypeCNAME
-	qtypes["SOA"] = TypeSOA
-	qtypes["PTR"] = TypePTR
-	qtypes["MX"] = TypeMX
-	qtypes["TXT"] = TypeTXT
-	qtypes["AAAA"] = TypeAAAA
-
-	return qtypes
+	return map[string]uint16{
+		"A":     TypeA,
+		"NS":    TypeNS,
+		"CNAME": TypeCNAME,
+		"SOA":   TypeSOA,
+		"PTR":   TypePTR,
+		"MX":    TypeMX,
+		"TXT":   TypeTXT,
+		"AAAA":  TypeAAAA,
+	}
 }

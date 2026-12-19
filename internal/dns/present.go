@@ -7,9 +7,11 @@ import (
 	"strings"
 )
 
+// Name is a domain name as a list of labels, without the empty root label.
+// The root itself is an empty Name.
 type Name []string
 
-// PresentName writes a name in presentation format (RFC 1035 §5.1).
+// PresentName returns name in presentation format (RFC 1035 §5.1).
 func PresentName(name Name) string {
 	if len(name) == 0 {
 		return "."
@@ -106,7 +108,8 @@ func ParseName(str string) (Name, error) {
 	return name, nil
 }
 
-// Write a response to `w` in the presentation file format.
+// Present writes m to w as text: a summary of the header, then the records
+// of each section in presentation format (RFC 1035 §5.1).
 func (m Message) Present(w io.Writer) error {
 	var opcode string
 	switch m.OpCode {
@@ -160,24 +163,21 @@ func (m Message) Present(w io.Writer) error {
 
 	fmt.Fprintf(w, "\n;; ANSWERS:\n")
 	for _, rr := range m.Answers {
-		err := presentRR(w, m, rr)
-		if err != nil {
+		if err := presentRR(w, m, rr); err != nil {
 			return err
 		}
 	}
 
 	fmt.Fprintf(w, "\n;; AUTHORITIES:\n")
 	for _, rr := range m.Authorities {
-		err := presentRR(w, m, rr)
-		if err != nil {
+		if err := presentRR(w, m, rr); err != nil {
 			return err
 		}
 	}
 
 	fmt.Fprintf(w, "\n;; ADDITIONAL:\n")
 	for _, rr := range m.Additional {
-		err := presentRR(w, m, rr)
-		if err != nil {
+		if err := presentRR(w, m, rr); err != nil {
 			return err
 		}
 	}
@@ -186,7 +186,7 @@ func (m Message) Present(w io.Writer) error {
 }
 
 func presentRR(w io.Writer, response Message, rr ResourceRecord) error {
-	if rr.Class != 1 {
+	if rr.Class != ClassIN {
 		fmt.Fprintf(w, "; unsupported CLASS %d\n", rr.Class)
 		return nil
 	}

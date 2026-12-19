@@ -46,7 +46,7 @@ func main() {
 	q := dns.Question{
 		Name:  name,
 		Type:  qtypeV,
-		Class: 1, // restrict queries to IN
+		Class: dns.ClassIN,
 	}
 
 	response, err := dns.Query(context.Background(), *server, q)
@@ -54,8 +54,7 @@ func main() {
 		log.Fatalf("fatal error: %v", err)
 	}
 
-	err = response.Present(os.Stdout)
-	if err != nil {
+	if err := response.Present(os.Stdout); err != nil {
 		log.Fatalf("fatal error: %v", err)
 	}
 

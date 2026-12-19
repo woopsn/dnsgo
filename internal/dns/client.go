@@ -33,23 +33,20 @@ func Query(ctx context.Context, server string, q Question) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-
 	defer conn.Close()
 
 	// allow context to cancel request
 	stop := context.AfterFunc(ctx, func() { conn.SetDeadline(time.Unix(1, 0)) })
 	defer stop()
 
-	_, err = conn.Write(buf)
-	if err != nil {
+	if _, err := conn.Write(buf); err != nil {
 		if ctx.Err() != nil {
 			return Message{}, ctx.Err()
 		}
 		return Message{}, err
 	}
 
-	response, err := waitOnResponse(ctx, conn, query, q)
-	return response, err
+	return waitOnResponse(ctx, conn, query, q)
 }
 
 func waitOnResponse(ctx context.Context, conn net.Conn, query Message, q Question) (Message, error) {
